@@ -1,6 +1,6 @@
 # Wakeframe
 
-Find which scheduled callbacks occupied a delayed asyncio probe's wait. Use a standard CPython 3.11–3.14 event loop. The profiler has no runtime dependencies.
+Find which scheduled callbacks occupied a delayed asyncio probe's wait. Trace callbacks on a standard CPython 3.11–3.14 event loop or measure timing alone on asyncio and uvloop. The profiler has no runtime dependencies.
 
 ## Try it locally
 
@@ -18,6 +18,65 @@ Open the HTML file locally. The default output is `wakeframe.html`. Use distinct
 The demo runs two bursts of 100 tasks with a synchronous three-millisecond sleep each. Then four workers share the same number of jobs and yield after each job. Look for the task creation lines in `demo.py`. Capping the number of ready tasks limits the work ahead of the probe. A blocking operation still occupies the loop. Actual timings depend on the machine.
 
 The CLI captures calls to `asyncio.run()` and `asyncio.Runner.run()` on the invoking thread. Sequential calls produce separate runs held in memory until exit. Runner shutdown is outside the recording. Use the context manager for manually driven loops, long services, or a narrower window.
+
+## Measure lag without tracing callbacks
+
+For a low-overhead first pass, use `Wakeframe(probes_only=True)` without
+sampling. This context uses the loop’s public clock, timer, scheduling and
+cancellation APIs. It never inspects or modifies asyncio handles and starts
+no helper thread. The report still separates timer delay from continuation
+delay. All lag is unattributed.
+
+For an application that already uses uvloop, run
+`wakeframe run --probes-only --json timing.json service.py`. The CLI wraps
+the public `asyncio.Runner.run` method used by `uvloop.run` and leaves loop
+selection to the script. For an explicit window without wrapping the runner,
+use the context manager directly. This example requires uvloop installed
+separately.
+
+```python
+import asyncio
+import uvloop
+from wakeframe import Wakeframe, write_report
+
+async def main():
+    with Wakeframe(probes_only=True, interval_ms=5) as capture:
+        await asyncio.sleep(0.2)
+    write_report(capture.report(), json_path="timing.json")
+
+uvloop.run(main())
+```
+
+uvloop has a millisecond clock. A zero delay can hide a submillisecond wait,
+and a fractional deadline can fire early. Use an interval of at least 1 ms
+on nonstandard loops. Other asyncio-compatible loops are untested. Callback
+tracing and stack sampling both require a standard CPython loop. Wakeframe
+rejects unsupported combinations at entry.
+
+## Record a pytest window
+
+Install the optional dependencies from the checkout. Save the example as `test_queue.py`.
+
+```python
+import asyncio
+import pytest
+
+@pytest.mark.asyncio
+async def test_queue(wakeframe_capture):
+    with wakeframe_capture(interval_ms=2):
+        await asyncio.sleep(0.05)  # Replace this with the workload.
+```
+
+```sh
+python -m pip install '.[pytest]'
+python -m pytest -p wakeframe.pytest_plugin --wakeframe-dir results test_queue.py
+```
+
+The plugin loads only when requested. Enter a window on a running loop. Each window uses timing only by default. For callback tracing on standard CPython pass `probes_only=False`. Keep the loop running long enough for a delayed probe to resume.
+
+During fixture teardown, each test that opened a window gets a fresh directory with `capture.json` and `report.html`. Sequential windows become separate runs. If the test raises, pytest still reports the failure and the fixture saves diagnostics. Treat a partial capture as diagnostic only. A failed test cannot establish a performance baseline. With no output option the files live under pytest's temporary directory.
+
+Run names derive from the pytest node ID and window order. Use stable test paths, parameter IDs and ordering for comparisons. The report directory includes a random suffix so reruns and parallel workers do not overwrite one another.
 
 ## Open a recording in Perfetto
 
@@ -114,6 +173,9 @@ of 18 ms passes an absolute limit of 50 ms and exceeds a 5 ms increase limit.
 The combined check exits with code 1.
 The recordings must have the same run count, names in order, probe interval,
 tracing mode and sampling interval. Repeated names match by position.
+When both runs include `loop_impl`, the loop classes must also match. If
+either file lacks that field, the check warns and continues. Verify the
+loop versions separately.
 For older version 1 files without `probes_only`, a nonzero callback count
 indicates tracing. Match workload, capacity, machine and Python build yourself.
 Changes in these can dominate small differences.
@@ -207,7 +269,7 @@ Enter on the event loop thread and exit before reading the report. Each context 
 
 Use `python -m wakeframe run --sample-ms 5 --json sampled.json service.py`
 or `Wakeframe(sample_ms=5)`. Sampling is off by default. The interval must be
-at least 1 ms. It works with `--probes-only` too. Select a spike and read
+at least 1 ms. It works with `--probes-only` on standard CPython loops too. Select a spike and read
 **Sampled loop stacks** beneath scheduling sites. For example,
 `gzip.py:629 ← service.py:12` points to the compression call on line 12,
 even if a task was scheduled elsewhere. Whole run combines all completed waits.
@@ -229,7 +291,7 @@ Sampling requires a GIL-enabled interpreter.
 
 ## What the numbers mean
 
-JSON version 1 contains `version` and an array of `runs`. Each run includes `name`, `duration_ms`, `interval_ms`, `probes_only`, `callbacks` (observed executions including probes), `dropped_callbacks`, `dropped_probes` and `probes`. Times are milliseconds relative to the run's monotonic start.
+JSON version 1 contains `version` and an array of `runs`. Each new run includes `name`, `loop_impl` (fully qualified loop class), `duration_ms`, `interval_ms`, `probes_only`, `callbacks` (observed executions including probes), `dropped_callbacks`, `dropped_probes` and `probes`. Times are milliseconds relative to the run's monotonic start.
 
 | Probe field | Meaning |
 | --- | --- |
@@ -246,7 +308,7 @@ Each span includes `start_ms`, `end_ms`, `site` (basename and scheduling line) a
 
 ## Coverage and overhead
 
-* The recorder temporarily intercepts CPython's private Handle execution path and Handle construction, filtered by loop and thread. The CLI also temporarily wraps Runner.run. Hooks are restored on exit, including errors and cancellation. Only one capture per process is supported. Third-party loops and eager task execution are outside the supported coverage.
+* Full tracing temporarily intercepts CPython's private Handle execution path and Handle construction, filtered by loop and thread. The CLI also temporarily wraps Runner.run. Hooks are restored on exit, including errors and cancellation. Only one capture per process is supported. Callback tracing excludes third-party loops, custom loop subclasses and eager task execution.
 * Attribution uses the first visible scheduling frame outside asyncio. Tasks reuse the site of their first observed scheduling. For existing tasks, library wrappers and rescheduled tasks after metadata eviction, this can be a wakeup or framework line. Intervals measure elapsed time including blocking, preemption and error handlers. They show overlap and cannot establish causality.
 * The capacity bounds each callback and probe ring and each metadata cache independently. Dropped counts track evicted records. Unknown origins, callbacks already running at entry, cross-thread submissions, expired metadata, probe dispatch, selector waits and unobserved runtime work can leave gaps. No callback arguments, source text or directory paths are collected. Review report names, function names and file basenames before sharing.
 * Every observed callback incurs timing, metadata and lookup costs. Dense workloads can change significantly. Compare repeated profiled and unprofiled runs with an independent timer before relying on tail latency. The demo compares two profiled workloads and does not measure profiler overhead.

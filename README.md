@@ -8,6 +8,16 @@ Wakeframe records the tasks and callbacks that ran while an event-loop probe was
 
 [![Two runs of the same work. One long queue delays a probe by 328 ms, four workers by 38 ms.](assets/queue.gif)](https://snopshot26.github.io/wakeframe/)
 
+## Pick a capture mode
+
+| What you need | How to run it | What you get |
+| --- | --- | --- |
+| Measure a service on asyncio or uvloop | `wakeframe run --probes-only service.py` | Timer and continuation latency using public loop methods |
+| Inspect callbacks on standard CPython | `wakeframe run service.py` | Scheduling sites and callback spans inside waits |
+| Reproduce a delay in a test | [pytest fixture](USAGE.md#record-a-pytest-window) | An HTML report and JSON for each participating test, even on failure |
+
+Start with timing only. Full tracing hooks CPython internals and can change queue latency. The viewer and CI checker flag mismatched loop implementations. On uvloop, treat submillisecond delays as unresolved. [Timing guide](USAGE.md#measure-lag-without-tracing-callbacks)
+
 ## Find the line in a minute
 
 1. Open **Storm** in the [offline report viewer](https://snopshot26.github.io/wakeframe/). Select the tallest spike.
@@ -35,7 +45,7 @@ The export runs offline. Review file names, callback names and sampled stacks be
 
 ## Stop a slowdown before it ships
 
-[Download the wheel](https://github.com/snopshot26/wakeframe/releases/latest) for CPython 3.11–3.14. Install it with `python -m pip install ./wakeframe-0.4.0-py3-none-any.whl`. Record the same workload on the reference revision and on the candidate. Use the same script name, loop, interpreter and capture settings.
+[Download the wheel](https://github.com/snopshot26/wakeframe/releases/latest) for CPython 3.11–3.14. Install it with `python -m pip install ./wakeframe-0.5.0-py3-none-any.whl`. Record the same workload on the reference revision and on the candidate. Use the same script name, loop, interpreter and capture settings.
 
 ```sh
 # Reference revision
@@ -96,7 +106,7 @@ Full tracing changes scheduling. Compare a normal run with `--probes-only` and f
 
 In one [six-round stress test](examples/observer.csv) with bursts of empty callbacks, the median across rounds of the independent timer’s p99 lateness was 1.21 ms uninstrumented, 1.23 ms with probes and 6.12 ms with full tracing. This workload makes recorder overhead especially visible. [Run the experiment](USAGE.md#measure-the-observer-effect) on your own machine.
 
-Only one capture can be active per process. The recorder temporarily wraps private CPython asyncio internals. Third-party event loops and eager task execution are outside its coverage. See [limits and eviction behaviour](USAGE.md#coverage-and-overhead).
+Only one capture can be active per process. The recorder temporarily wraps private CPython asyncio internals. Full callback tracing excludes third-party event loops and eager task execution. See [limits and eviction behaviour](USAGE.md#coverage-and-overhead).
 
 ## Find a blocking call inside a task
 

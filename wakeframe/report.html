@@ -175,6 +175,7 @@ function parse(raw) {
   const times = (obj, keys) => keys.split(' ').every(k => Number.isFinite(obj[k]) && obj[k]>=0 && obj[k]<=Number.MAX_SAFE_INTEGER);
   ok(data.version === 1 && Array.isArray(data.runs));
   for (const r of data.runs) {
+    if('loop_impl' in r) ok(typeof r.loop_impl==='string' && r.loop_impl.trim());
     ok(typeof r.name==='string' && times(r,'duration_ms interval_ms') && r.interval_ms>0 && Array.isArray(r.probes));
     for (const k of ['callbacks','dropped_callbacks','dropped_probes']) ok(Number.isSafeInteger(r[k]) && r[k]>=0);
     if (r.next_deadline_ms !== undefined) ok(times(r,'next_deadline_ms'));
@@ -240,7 +241,7 @@ function changeText(value) {
 function legacyTail(r) {
   if (r.next_deadline_ms !== undefined) return false;
   const last=r.probes.at(-1), tick=r.interval_ms;
-  const steps=last ? Math.max(1,Math.floor((last.lag_ms-0.000001)/tick)+1) : 1;
+  const steps=last ? Math.max(1,Math.floor((last.lag_ms-0.001)/tick)+1) : 1;
   return r.duration_ms>(last?.deadline_ms??0)+steps*tick+0.000001;
 }
 function comparison(i) {
@@ -265,6 +266,11 @@ function comparison(i) {
     list.append(make('p','Comparison needs complete probe histories and matching intervals, sampling and tracing modes.'));
     return;
   }
+  if(a.loop_impl && b.loop_impl && a.loop_impl!==b.loop_impl) {
+    list.append(make('p','Different event loops: '+a.loop_impl+' and '+b.loop_impl+'. Compare runs on the same implementation.'));
+    return;
+  }
+  if(!a.loop_impl || !b.loop_impl) list.append(make('p','An older recording lacks event loop details. Verify both runs used the same loop.'));
   const diff=comparePeaks(a,b);
   const metric=(name,n)=>stats.append(make('span',name+' '+changeText(n),n>0?'up':n<0?'down':''));
   metric('Peak',diff.peak);
@@ -396,7 +402,7 @@ function draw() {
   const x = t => 44+(w-54)*(t-start)/(end-start);
   const peak=current[topIndex].lag_ms;
   const cap = peak || 1;
-  $('caption').textContent = run.name+' · '+ms(run.interval_ms)+' interval';
+  $('caption').textContent = run.name+(run.loop_impl?' · '+run.loop_impl:'')+' · '+ms(run.interval_ms)+' interval';
   $('zoom').disabled=end-start<=Math.max(.00001,run.interval_ms/2);
   $('out').disabled=$('fit').disabled=start===0 && end===duration;
   ctx.font='11px monospace';

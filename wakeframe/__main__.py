@@ -18,10 +18,13 @@ def _script(path, args, report, options):
     owner = threading.get_ident()
 
     def instrument(runner, *a, **kw):
-        if (
-            threading.get_ident() != owner
-            or asyncio.events._get_running_loop() is not None
-        ):
+        if threading.get_ident() != owner:
+            return original(runner, *a, **kw)
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            pass
+        else:
             return original(runner, *a, **kw)
         capture = Wakeframe(loop=runner.get_loop(), name=path.name, **options)
         try:
@@ -62,7 +65,7 @@ def main(argv=None):
         sub.add_argument(
             "--probes-only",
             action="store_true",
-            help="measure lag without tracing callback origins",
+            help="measure lag without Handle hooks (uvloop: omit --sample-ms, interval >= 1 ms)",
         )
         if command == "run":
             sub.add_argument("script", type=Path)

@@ -200,6 +200,22 @@ class CheckTests(unittest.TestCase):
             expected, "--baseline", str(self.baseline), *args, as_json=as_json
         )
 
+    def test_loop_compatibility(self):
+        current = run_of(1)
+        current.update(probes_only=True, callbacks=0, loop_impl="uvloop.Loop")
+        self.save(current)
+        self.save(dict(current, loop_impl="asyncio.SelectorEventLoop"), baseline=True)
+        self.assertIn("loop_impl", self.compare(2, "--max-lag-ms", "2")["error"])
+        self.save(current, baseline=True)
+        self.compare(0, "--max-lag-ms", "2")
+        del current["loop_impl"]
+        self.save(current, baseline=True)
+        result = self.compare(0, "--max-lag-ms", "2")
+        self.assertIn("legacy", result["runs"][0]["warnings"][0])
+        for invalid in (None, 1, " "):
+            self.save(dict(current, loop_impl=invalid))
+            self.assertIn("loop_impl", self.invoke(2, "--max-lag-ms", "2")["error"])
+
     def test_signed_limits_at_decimal_boundaries(self):
         for current, prior, equal, below in [
             (0.4, 0.1, "0.3", "0.299999"),

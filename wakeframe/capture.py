@@ -159,23 +159,70 @@ class Wakeframe:
     def __enter__(self):
         if self._stack is not None:
             raise RuntimeError("Wakeframe contexts are single-use")
-        loop = self.loop or asyncio.get_running_loop()
-        if (
-            sys.implementation.name != "cpython"
-            or not (3, 11) <= sys.version_info[:2] < (3, 15)
-            or not isinstance(loop, asyncio.BaseEventLoop)
-        ):
-            raise RuntimeError(
-                "Wakeframe requires a standard CPython 3.11–3.14 asyncio loop"
-            )
+        loop = self.loop if self.loop is not None else asyncio.get_running_loop()
+        standard = type(loop) in (
+            asyncio.SelectorEventLoop,
+            getattr(asyncio, "ProactorEventLoop", None),
+        )
+        if not self.probes_only or self.sample_ms is not None:
+            if (
+                not standard
+                or sys.implementation.name != "cpython"
+                or not (3, 11) <= sys.version_info[:2] < (3, 15)
+            ):
+                raise RuntimeError(
+                    "Callback tracing and stack sampling require a standard CPython "
+                    "3.11–3.14 asyncio loop. Use probes_only=True (--probes-only) "
+                    "without sampling for timing only."
+                )
+        if not standard and self.interval < 0.001:
+            raise ValueError("Nonstandard loops require interval_ms >= 1")
         if loop.is_closed():
             raise RuntimeError("Cannot capture a closed loop")
-        if not _exclusive.acquire(False):
-            raise RuntimeError("Only one Wakeframe capture can be active per process")
         self.loop = loop
+        self._loop_impl = f"{type(loop).__module__}.{type(loop).__qualname__}"
+        with ExitStack() as stack:
+            if not _exclusive.acquire(False):
+                raise RuntimeError(
+                    "Only one Wakeframe capture can be active per process"
+                )
+            stack.callback(_exclusive.release)
+            if not self.probes_only:
+                self._trace_callbacks(stack)
+            if self.sample_ms is not None:
+                stop = threading.Event()
+                worker = threading.Thread(
+                    target=self._sample,
+                    args=(threading.get_ident(), stop),
+                    name="Wakeframe sampler",
+                    daemon=True,
+                )
+                self._deadline = math.inf
+                worker.start()
+                stack.callback(worker.join)
+                stack.callback(stop.set)
+            self._start = loop.time()
+            self._tick = 1
+            self._schedule(self._start + self.interval)
+            self._stack = stack.pop_all()
+        return self
+
+    def _trace_callbacks(self, stack):
+        loop = self.loop
         thread_id = threading.get_ident()
-        init = asyncio.Handle.__init__
-        run = asyncio.Handle._run
+        handle_type = getattr(asyncio, "Handle", None)
+        init = vars(handle_type).get("__init__") if handle_type else None
+        run = getattr(handle_type, "_run", None)
+        if (
+            not callable(init)
+            or not callable(run)
+            or not hasattr(handle_type, "_loop")
+            or not callable(getattr(sys, "_getframe", None))
+        ):
+            raise RuntimeError(
+                "Missing CPython Handle tracing hooks. Use probes_only=True "
+                "(--probes-only) for timing only."
+            )
 
         def observe(handle, callback, args, loop, *a, **kw):
             init(handle, callback, args, loop, *a, **kw)
@@ -200,29 +247,10 @@ class Wakeframe:
                     self._events.append((start, end, origin))
                     self._n_events += 1
 
-        with ExitStack() as stack:
-            stack.callback(_exclusive.release)
-            if not self.probes_only:
-                asyncio.Handle.__init__ = observe
-                stack.callback(setattr, asyncio.Handle, "__init__", init)
-                asyncio.Handle._run = execute
-                stack.callback(setattr, asyncio.Handle, "_run", run)
-            if self.sample_ms is not None:
-                stop = threading.Event()
-                worker = threading.Thread(
-                    target=self._sample,
-                    args=(thread_id, stop),
-                    name="Wakeframe sampler",
-                    daemon=True,
-                )
-                self._deadline = math.inf
-                worker.start()
-                stack.callback(worker.join)
-                stack.callback(stop.set)
-            self._start = loop.time()
-            self._schedule(self._start + self.interval)
-            self._stack = stack.pop_all()
-        return self
+        handle_type.__init__ = observe
+        stack.callback(setattr, handle_type, "__init__", init)
+        handle_type._run = execute
+        stack.callback(setattr, handle_type, "_run", run)
 
     def _sample(self, thread_id, stop):
         try:
@@ -252,7 +280,16 @@ class Wakeframe:
         self._probes.append((deadline, fired, resumed))
         # Advance the original cadence without a burst of catch-up probes.
         steps = max(1, math.floor((resumed - deadline) / self.interval) + 1)
-        self._schedule(deadline + steps * self.interval)
+        self._tick += steps
+        following = self._start + self._tick * self.interval
+        # Coarse clocks often land exactly on a tick. Compare at report
+        # precision so float rounding cannot queue that same tick again.
+        if following <= math.nextafter(resumed, math.inf) or round(
+            (following - self._start) * 1000, 6
+        ) <= round((resumed - self._start) * 1000, 6):
+            self._tick += 1
+            following = self._start + self._tick * self.interval
+        self._schedule(following)
 
     def __exit__(self, *exc):
         try:
@@ -316,6 +353,7 @@ class Wakeframe:
                 probes[-1]["samples"] = hits
         run = dict(
             name=self.name,
+            loop_impl=self._loop_impl,
             probes_only=self.probes_only,
             duration_ms=ms(self._end),
             next_deadline_ms=ms(self._deadline),

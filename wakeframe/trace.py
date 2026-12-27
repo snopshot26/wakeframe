@@ -50,6 +50,7 @@ def _events(index, run):
             "duration_ms",
             "interval_ms",
             "probes_only",
+            "loop_impl",
             "callbacks",
             "dropped_callbacks",
             "dropped_probes",

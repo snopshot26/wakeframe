@@ -95,14 +95,17 @@ def _check_probe(probe, sampled, probes_only):
             )
 
 
+_CLOCK_ERROR_MS = 0.001
+
+
 def next_deadlines(interval, previous):
     """Return the earliest and latest scheduled tick consistent with _resume."""
     if previous is None:
         return interval, interval
-    # Subtracting two timestamps rounded to nanoseconds can move the lag
-    # by one nanosecond across a tick boundary. Allow float error as well.
+    # At long uptimes the absolute float clock can lose several nanoseconds.
+    # Use the same bound for deciding which tick and validating its time.
     lag = previous["lag_ms"]
-    error = 0.000001 + math.ulp(lag)
+    error = _CLOCK_ERROR_MS + math.ulp(lag)
 
     def advance(delay):
         steps = max(1, math.floor(delay / interval) + 1)
@@ -122,13 +125,19 @@ def _check_deadline(run, previous, deadline, key):
     # loop.time() adds intervals to an absolute float clock, then the report
     # subtracts the origin and rounds. Allow a microsecond of clock error.
     _require(
-        any(math.isclose(deadline, t, abs_tol=0.001, rel_tol=1e-15) for t in expected),
+        any(
+            math.isclose(deadline, t, abs_tol=_CLOCK_ERROR_MS, rel_tol=1e-15)
+            for t in expected
+        ),
         f"inconsistent {key} with probe cadence",
     )
 
 
 def _validate(run):
     _fields(run, str, "name")
+    if "loop_impl" in run:
+        _fields(run, str, "loop_impl")
+        _require(run["loop_impl"].strip(), "empty loop_impl")
     _fields(run, list, "probes")
     _fields(run, int, "callbacks", "dropped_callbacks", "dropped_probes")
     _require(run["dropped_callbacks"] <= run["callbacks"], "invalid dropped_callbacks")

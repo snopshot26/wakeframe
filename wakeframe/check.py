@@ -162,11 +162,16 @@ def _compare(index, run, reference, limits):
         for key in ("name", "interval_ms", "probes_only", "sample_ms"):
             if run.get(key) != reference.get(key):
                 raise ValueError(f"run {index}: baseline {key} differs")
+        if "loop_impl" in run and "loop_impl" in reference:
+            if run["loop_impl"] != reference["loop_impl"]:
+                raise ValueError(f"run {index}: baseline loop_impl differs")
         baseline, old_sites = _measure(reference, limits)
     result, sites = _measure(run, limits, baseline)
     result["name"] = run["name"]
     unreliable = bool(result["reasons"])
     if baseline is not None:
+        if "loop_impl" not in run or "loop_impl" not in reference:
+            result["warnings"].append("legacy recording, loop compatibility unknown")
         result["baseline"] = baseline
         unreliable = unreliable or bool(baseline["reasons"])
         result["delta"] = {
