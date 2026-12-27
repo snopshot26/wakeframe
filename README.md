@@ -16,6 +16,22 @@ Wakeframe records the tasks and callbacks that ran while an event-loop probe was
 
 The demo makes two bursts of 100 jobs, each with a blocking 3 ms sleep. In [this recording](examples/storm.json), peak probe delay fell from **328.06 ms to 37.86 ms**. Both runs are instrumented. The example illustrates queue depth, and your timings will vary.
 
+## Stop a slowdown before it ships
+
+[Download the wheel](https://github.com/snopshot26/wakeframe/releases/latest) for CPython 3.11–3.14. Install it with `python -m pip install ./wakeframe-0.3.0-py3-none-any.whl`. Record the same workload on the reference revision and on the candidate. Use the same script name, loop, interpreter and capture settings.
+
+```sh
+# Reference revision
+wakeframe run --json reference.json --html reference.html workload.py
+# Candidate revision
+wakeframe run --json candidate.json --html candidate.html workload.py
+wakeframe check candidate.json --baseline reference.json --max-increase-ms 10 --p99-increase-ms 2
+```
+
+This allows a 10 ms increase in the worst wait and 2 ms in p99. Each run needs at least 100 completed probes for the p99 check. The CLI lists sites that occupied more time during the worst wait. Changed source lines can move a site between groups.
+
+To explore the difference visually, import both files together, pick the earlier row and click **Use selected run as reference**. Select the other row to see changes in either direction. The viewer labels files locally. Use the CLI for the validated CI verdict.
+
 ## When p99 misses the freeze
 
 A single slow operation can fall outside the 99th percentile. In [this SQLite workload](examples/rollup.py), the event loop runs a sales report over one million generated rows. Both runs check the same total of 4,999,500,000 cents across 127 stores. The second moves the database work to a thread.

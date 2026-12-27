@@ -96,6 +96,14 @@ class CheckTests(unittest.TestCase):
         self.assertEqual(storm["worst"]["sites"][0]["site"], "demo.py:14")
         self.assertEqual(workers["status"], "pass")
 
+    def test_extreme_change_cannot_round_down_to_a_pass(self):
+        self.save(run_of(10_000_000_000))
+        self.save(run_of(0.000003), baseline=True)
+        result = self.invoke(
+            2, "--baseline", str(self.baseline), "--max-increase-ms", "9999999999.999996"
+        )
+        self.assertIn("precision", result["error"])
+
     def test_exact_limits_and_independent_runs(self):
         self.save(run_of(0), run_of(0.000001), run_of(0))
         result = self.invoke(1, "--max-lag-ms", "0")
@@ -186,6 +194,183 @@ class CheckTests(unittest.TestCase):
             [r["delta"] for r in output["runs"]],
             [{"max_lag_ms": 2}, {"max_lag_ms": -4}],
         )
+
+    def compare(self, expected, *args, as_json=True):
+        return self.invoke(
+            expected, "--baseline", str(self.baseline), *args, as_json=as_json
+        )
+
+    def test_signed_limits_at_decimal_boundaries(self):
+        for current, prior, equal, below in [
+            (0.4, 0.1, "0.3", "0.299999"),
+            (0.2, 0.3, "-0.1", "-0.100001"),
+            (0.099999, 0.1, "-1e-6", "-2e-6"),
+            (0, 0, "0", "-1"),
+        ]:
+            with self.subTest(current=current, prior=prior):
+                self.save(run_of(current))
+                self.save(run_of(prior), baseline=True)
+                result = self.compare(0, "--max-increase-ms", equal)
+                self.assertEqual(result["limits"], {"max_increase_ms": float(equal)})
+                self.assertEqual(
+                    result["runs"][0]["delta"], {"max_lag_ms": float(equal)}
+                )
+                failure = self.compare(1, "--max-increase-ms", below)
+                self.assertEqual(failure["runs"][0]["exceeded"], ["max_increase_ms"])
+
+    def test_p99_change_uses_each_runs_own_rank(self):
+        self.save(run_of(*([2] * 99), 12))
+        self.save(run_of(*([1] * 198), 15, 16), baseline=True)
+        self.compare(0, "--p99-increase-ms", "1")
+        row = self.compare(1, "--p99-increase-ms", "0")["runs"][0]
+        self.assertEqual(row["delta"], {"max_lag_ms": -4, "p99_ms": 1})
+        self.assertEqual(row["exceeded"], ["p99_increase_ms"])
+        args = (
+            "--max-lag-ms",
+            "11",
+            "--p99-ms",
+            "2",
+            "--max-increase-ms",
+            "-5",
+            "--p99-increase-ms",
+            "0",
+        )
+        row = self.compare(1, *args)["runs"][0]
+        self.assertEqual(
+            row["exceeded"], ["max_lag_ms", "max_increase_ms", "p99_increase_ms"]
+        )
+        text = self.compare(1, *args, as_json=False)
+        self.assertIn("max increase exceeded: -4.0 > -5.0 ms", text)
+        self.assertIn("p99 increase exceeded", text)
+
+    def test_change_limits_require_valid_baseline_and_numbers(self):
+        self.save(run_of(1))
+        for key in ("--max-increase-ms", "--p99-increase-ms"):
+            self.assertIn("--baseline", self.invoke(2, key, "1")["error"])
+            self.compare(2, key, "1")
+            for value in (
+                "nan",
+                "-inf",
+                "1e309",
+                "-1e-500",
+                "1e-999999999999999999999",
+                "0.0999999999999999999",
+                "x",
+            ):
+                self.assertIn(key, self.compare(2, key, value)["error"])
+        self.baseline.write_text('{"version":1,"runs":[', encoding="utf-8")
+        self.assertIn(
+            str(self.baseline), self.compare(2, "--max-increase-ms", "1")["error"]
+        )
+        self.save(run_of(1, name="Other"), baseline=True)
+        self.assertIn("name", self.compare(2, "--max-increase-ms", "1")["error"])
+
+    def test_changes_with_incomplete_recordings_fail_closed(self):
+        good = run_of(*([1] * 100))
+        for bad in (run_of(), run_of(*([1] * 99)), dict(good, dropped_probes=1)):
+            for current, baseline in ((bad, good), (good, bad)):
+                self.save(run_of(*([3] * 100)), current)
+                self.save(good, baseline, baseline=True)
+                a, b = self.compare(3, "--p99-increase-ms", "0")["runs"]
+                self.assertEqual(a["status"], "exceeded")
+                self.assertEqual(b["delta"], {})
+                self.assertEqual(b["exceeded"], [])
+                self.assertNotIn("worst_change", b)
+                self.assertTrue((b if current is bad else b["baseline"])["reasons"])
+
+    def test_shutdown_checks_reference_and_signed_ceiling(self):
+        prior = run_of(0.3)
+        self.save(prior, baseline=True)
+        args = ("--max-increase-ms", "-0.1")
+        self.save(dict(run_of(0.1), duration_ms=20.2))
+        self.compare(0, *args)
+        self.save(dict(run_of(0.1), duration_ms=20.200001))
+        row = self.compare(3, *args)["runs"][0]
+        self.assertIn("unfinished", row["reasons"][0])
+        self.assertEqual(row["delta"], {})
+        self.save(run_of(0.1))
+        self.save(dict(prior, duration_ms=20.3), baseline=True)
+        self.compare(0, *args)
+        self.save(dict(prior, duration_ms=20.300001), baseline=True)
+        row = self.compare(3, "--max-increase-ms", "100")["runs"][0]
+        self.assertIn("unfinished", row["baseline"]["reasons"][0])
+
+    def test_p99_shutdown_ceiling_is_independent_of_maximum(self):
+        steady = run_of(*([1] * 99), 8)
+        overdue = dict(steady, duration_ms=1013)
+        self.save(overdue)
+        self.save(steady, baseline=True)
+        self.compare(0, "--max-increase-ms", "0", "--p99-increase-ms", "2")
+        self.compare(3, "--max-increase-ms", "0", "--p99-increase-ms", "1.999999")
+        self.save(steady)
+        self.save(overdue, baseline=True)
+        self.compare(0, "--max-increase-ms", "0")
+        self.compare(3, "--p99-increase-ms", "2")
+
+    def test_probes_only_reports_uncovered_difference(self):
+        self.save(dict(run_of(1), probes_only=True, callbacks=0))
+        self.save(dict(run_of(3), probes_only=True, callbacks=0), baseline=True)
+        row = self.compare(0, "--max-increase-ms", "-2")["runs"][0]
+        self.assertEqual(row["worst_change"], {"unattributed_ms": -2, "sites": []})
+
+    def test_legacy_ambiguity_on_either_side_of_change(self):
+        legacy = dict(run_of(9.999999), duration_ms=37)
+        explicit = dict(legacy, next_deadline_ms=30)
+        for current, baseline in ((legacy, explicit), (explicit, legacy)):
+            self.save(current)
+            self.save(baseline, baseline=True)
+            row = self.compare(3, "--max-increase-ms", "0")["runs"][0]
+            bad = row if current is legacy else row["baseline"]
+            self.assertIn("ambiguous", bad["reasons"][0])
+            self.assertEqual(row["delta"], {})
+        self.save(explicit)
+        self.save(explicit, baseline=True)
+        self.compare(0, "--max-increase-ms", "0")
+
+    def test_largest_increases_rank_all_sites_from_the_worst_pair(self):
+        def recording(*sites, gap):
+            at = 10
+            spans = []
+            for name, duration in sites:
+                spans.append(span(name, at, at + duration))
+                at += duration
+            run = run_of(at - 10 + gap, 1)
+            run["probes"][0].update(spans=spans, unattributed_ms=gap)
+            return run
+
+        common = (("a", 8), ("b", 7), ("c", 6))
+        current = recording(
+            *common, ("d", 1), ("e", 2), ("d", 3), ("f", 1), ("g", 1), gap=1
+        )
+        old = recording(*common, ("d", 1), ("gone", 3), gap=4)
+        self.save(current)
+        self.save(old, baseline=True)
+        args = ("--max-increase-ms", "2")
+        row = self.compare(0, *args)["runs"][0]
+        self.assertEqual(row["baseline"]["worst"]["unattributed_ms"], 4)
+        self.assertEqual(
+            row["worst_change"],
+            dict(
+                unattributed_ms=-3,
+                sites=[
+                    dict(site="d", occupied_ms=4, baseline_ms=1, increase_ms=3),
+                    dict(site="e", occupied_ms=2, baseline_ms=0, increase_ms=2),
+                    dict(site="f", occupied_ms=1, baseline_ms=0, increase_ms=1),
+                ],
+            ),
+        )
+        output = self.compare(0, *args, as_json=False)
+        self.assertIn("uncovered change -3.0 ms", output)
+        self.assertIn("'d': +3.0 ms", output)
+        for side in (current, old):
+            side["dropped_callbacks"] = 1
+            self.save(current)
+            self.save(old, baseline=True)
+            row = self.compare(0, *args)["runs"][0]
+            self.assertNotIn("worst_change", row)
+            self.assertIn("omitted", row["warnings"][-1])
+            self.assertEqual(row["delta"], {"max_lag_ms": 1})
+            side["dropped_callbacks"] = 0
 
     def test_baseline_incompatible_settings(self):
         self.save(run_of(2))

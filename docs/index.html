@@ -47,6 +47,16 @@ td{border-top:1px solid var(--rule)}
 .active button:before{background:var(--mint)}
 .meter{height:7px;background:#2a3643;border-radius:2px;overflow:hidden;min-width:60px}
 .meter i{display:block;height:100%;background:var(--timer)}
+.run-file{display:block;overflow-wrap:anywhere;font:11px/1.5 var(--mono);color:var(--muted);max-width:27vw}
+#compare{margin-top:14px;gap:10px}
+#compare .row{gap:8px}
+#refLabel{overflow-wrap:anywhere;flex:1 1 180px}
+#diffStats{display:flex;flex-wrap:wrap;gap:12px 26px;margin-top:10px;font:14px/1.6 var(--mono)}
+#diffSites{margin-top:8px;overflow-wrap:anywhere}
+#diffSites li{margin:.25em 0}
+#diffSites ul{padding-left:18px}
+#diffStats .up{color:var(--timer)}
+#diffStats .down{color:var(--mint)}
 .peak{color:var(--timer);font-weight:700}
 .grid{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:16px;margin:18px 0}
 section,aside{padding:20px}
@@ -97,6 +107,17 @@ footer{padding:16px 0 26px;border-top:1px solid var(--rule)}
 <tbody id="runs"></tbody>
 </table>
 </div>
+<div id="compare" hidden>
+<div class="row">
+<p id="refLabel"></p>
+<button id="pin">Use selected run as reference</button>
+<button id="clearRef" hidden>Clear reference</button>
+</div>
+<div aria-live="polite">
+<div id="diffStats"></div>
+<div id="diffSites"></div>
+</div>
+</div>
 <p id="warn"></p>
 <div id="analysis">
 <div class="grid">
@@ -130,6 +151,7 @@ footer{padding:16px 0 26px;border-top:1px solid var(--rule)}
 <p>P50, P95 and P99 use the nearest rank over retained probes. P99 needs at least 100 completed probes. A single long pause may affect only the peak. Missed ticks are skipped. The peak is the longest delay. Use + to zoom around a selected probe and Fit to see the full run.</p>
 <p>Scheduling sites show where callbacks were scheduled. Occupancy counts elapsed time overlapping probe waits, including blocking. Overlap alone does not prove cause. Stripes mark gaps in coverage, including unobserved work. Whole run joins the probe waits in order, omitting time between them.</p>
 <p>Optional stack samples show the innermost Python line first, followed by its callers. Counts represent snapshots during probe waits. Short operations and code holding the GIL can be missed. Sampling cannot establish elapsed time or causality.</p>
+<p>To compare runs, select a row, set it as the reference and select another. Changes use the longest completed wait in each run, regardless of the timeline selection. Matching file basenames and line numbers can refer to different code across builds. Review the input and recording settings. Use wakeframe check for CI validation.</p>
 <p>Choose one or more Wakeframe version 1 JSON files together to compare runs. Reset restores the embedded capture. Data stays in this page.</p>
 </details>
 </main>
@@ -192,7 +214,78 @@ function parse(raw) {
   return data.runs;
 }
 let runs, run, current, index, topIndex, start, end, duration, whole, rows, version=0;
-function show(input) {
+let reference = null;
+function peakSummary(r) {
+  const peak = r.probes.reduce((best,p)=>p.lag_ms>best.lag_ms?p:best);
+  const times = new Map();
+  for (const s of peak.spans) times.set(s.site,(times.get(s.site)||0)+s.end_ms-s.start_ms);
+  return {peak,times};
+}
+function comparePeaks(a,b) {
+  const before=peakSummary(a), after=peakSummary(b);
+  const keys=new Set([...after.times.keys(),...before.times.keys()]);
+  const sites=Array.from(keys,site=>({
+    site, change:(after.times.get(site)||0)-(before.times.get(site)||0)
+  })).sort((x,y)=>Math.abs(y.change)-Math.abs(x.change));
+  return {peak:after.peak.lag_ms-before.peak.lag_ms,
+    gap:after.peak.unattributed_ms-before.peak.unattributed_ms,sites};
+}
+function label(i) {
+  return '#'+(i+1)+' '+[rows[i].file,runs[i].name].filter(Boolean).join(' · ');
+}
+function changeText(value) {
+  const rounded=Math.round(value*1e6)/1e6;
+  return (rounded>0?'+':rounded<0?'−':'')+ms(Math.abs(rounded));
+}
+function legacyTail(r) {
+  if (r.next_deadline_ms !== undefined) return false;
+  const last=r.probes.at(-1), tick=r.interval_ms;
+  const steps=last ? Math.max(1,Math.floor((last.lag_ms-0.000001)/tick)+1) : 1;
+  return r.duration_ms>(last?.deadline_ms??0)+steps*tick+0.000001;
+}
+function comparison(i) {
+  const stats=$('diffStats'), list=$('diffSites');
+  stats.replaceChildren();
+  list.replaceChildren();
+  $('pin').disabled=!runs[i].probes.length || i===reference;
+  $('pin').onclick=()=>{reference=i;comparison(i)};
+  $('clearRef').hidden=reference===null;
+  $('clearRef').onclick=()=>{reference=null;comparison(i)};
+  if(reference===null) {
+    $('refLabel').textContent='Compare the longest completed wait across two runs.';
+    return;
+  }
+  $('refLabel').textContent=i===reference?'Reference set to '+label(i)+'. Select another row.':
+    label(i)+' compared with '+label(reference);
+  if(i===reference) return;
+  const a=runs[reference], b=runs[i];
+  const probesOnly=r=>r.probes_only??(r.callbacks===0);
+  if(!b.probes.length || a.interval_ms!==b.interval_ms || a.sample_ms!==b.sample_ms ||
+     probesOnly(a)!==probesOnly(b) || a.dropped_probes || b.dropped_probes) {
+    list.append(make('p','Comparison needs complete probe histories and matching intervals, sampling and tracing modes.'));
+    return;
+  }
+  const diff=comparePeaks(a,b);
+  const metric=(name,n)=>stats.append(make('span',name+' '+changeText(n),n>0?'up':n<0?'down':''));
+  metric('Peak',diff.peak);
+  if(rows[i].p99!==undefined && rows[reference].p99!==undefined) metric('P99',rows[i].p99-rows[reference].p99);
+  if([a,b].some(r=>r.duration_ms>r.next_deadline_ms)) list.append(make('p','An unfinished wait is excluded from this comparison.'));
+  if([a,b].some(legacyTail)) list.append(make('p','An older recording may end during a delayed wait. The pending deadline is unknown.'));
+  if(a.dropped_callbacks || b.dropped_callbacks) {
+    list.append(make('p','Callback history is incomplete. Site changes are unavailable.'));
+    return;
+  }
+  if(!probesOnly(a)) metric('Unattributed at peak',diff.gap);
+  const changes=diff.sites.filter(s=>Math.abs(s.change)>=0.0000005).slice(0,3);
+  if(!changes.length) return;
+  list.append(make('p','Largest changes in scheduling site occupancy during the two peak waits'));
+  const items=make('ul','','mono');
+  for(const {site,change} of changes) items.append(make('li',site+'  '+changeText(change)));
+  list.append(items);
+}
+function show(input,files=[]) {
+  reference=null;
+  $('compare').hidden=input.length<2;
   runs = input;
   $('runs').replaceChildren();
   $('count').textContent = runs.length ? count(runs.length)+' run'+(runs.length===1?'':'s')+' · milliseconds' : 'No runs in this capture';
@@ -209,6 +302,9 @@ function show(input) {
     const btn = make('button',r.name || 'Run '+(i+1));
     const title = make('td','');
     title.append(btn);
+    const file=files[i];
+    if(file) title.append(make('small',file,'run-file'));
+    const p99=values.length>=100?values[values.length-Math.floor(values.length/100)-1]:undefined;
     const q = x => fmt(values[Math.ceil(x*values.length)-1]);
     const meter = make('div','','meter');
     const fill = make('i','');
@@ -217,10 +313,10 @@ function show(input) {
     cell.append(meter);
     row.append(title, make('td',fmt(r.duration_ms),'optional'),make('td',count(r.callbacks),'narrow'),
       make('td',count(values.length)),make('td',q(.5),'narrow'),make('td',q(.95)),
-      make('td',values.length>=100?fmt(values[values.length-Math.floor(values.length/100)-1]):'—','narrow'),
+      make('td',fmt(p99),'narrow'),
       make('td',fmt(peak),'peak'),cell);
     row.onclick = () => selectRun(i);
-    rows.push({row,btn,fill,peak});
+    rows.push({row,btn,fill,peak,p99,file});
     $('runs').append(row);
   }
   for (const item of rows) item.fill.style.width = (item.peak || 0)/(max || 1)*100+'%';
@@ -232,6 +328,7 @@ function selectRun(i) {
     btn.setAttribute('aria-pressed',i===j);
   });
   run = runs[i];
+  comparison(i);
   current = run.probes;
   whole = false;
   const messages = [];
@@ -244,6 +341,7 @@ function selectRun(i) {
     const late = run.duration_ms - run.next_deadline_ms;
     messages.push('An unfinished probe was at least '+ms(late)+' late at shutdown. Completed-probe statistics exclude that wait.');
   }
+  if (legacyTail(run)) messages.push('This older recording may end during a delayed wait. Only completed waits are shown.');
   if (!current.length) messages.push('No completed probes. Try a longer capture or a shorter interval.');
   $('warn').textContent = messages.join(' ');
   $('analysis').hidden = !current.length;
@@ -448,13 +546,13 @@ $('file').onchange=async e=>{
   const token=++version;
   $('status').textContent='Reading capture…';
   try {
-    const input=[];
+    const input=[], names=[];
     for(const file of files) {
       const parsed=parse(await file.text());
-      for(const item of parsed) input.push(item);
+      for(const item of parsed) { input.push(item); names.push(file.name); }
     }
     if(token!==version) return;
-    show(input);
+    show(input,names);
     $('status').textContent='Imported '+count(files.length)+' file'+(files.length===1?'':'s')+' locally.';
   } catch {
     if(token===version) $('status').textContent='Could not import. Choose valid Wakeframe version 1 JSON files.';

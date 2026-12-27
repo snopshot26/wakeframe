@@ -30,7 +30,21 @@ wakeframe run --interval-ms 10 --sample-ms 5 --json current.json workload.py &&
   wakeframe check current.json --max-lag-ms 50 --p99-ms 10 --json > result.json
 ```
 
-Choose one or both limits in milliseconds. Each must be finite and nonnegative.
+Choose any combination of the four limits below. All values are in
+milliseconds and must be finite. Use decimals that round-trip through a
+Python float. Wakeframe rejects limits that would silently lose precision.
+
+| Limit | What each run must meet |
+| --- | --- |
+| `--max-lag-ms N` | Maximum lag ≤ N, with N ≥ 0 |
+| `--p99-ms N` | p99 lag ≤ N, with N ≥ 0 |
+| `--max-increase-ms N` | Current maximum minus baseline maximum ≤ N |
+| `--p99-increase-ms N` | Current p99 minus baseline p99 ≤ N |
+
+Both increase limits require `--baseline`. Use 0 to reject any slowdown,
+2 to allow up to 2 ms more lag, or −2 to require at least a 2 ms improvement.
+Each run needs 100 completed probes on both sides for a p99 comparison.
+
 Wakeframe compares each run's saved `lag_ms` values independently, before
 formatting them for display. Equality passes. A fast run cannot cancel out a
 slow one. The maximum uses all completed probes. The p99 uses the value at
@@ -40,15 +54,20 @@ single long stall matters.
 
 The first command below uses a bundled recording and intentionally exits
 with code 1. Storm exceeds 100 ms while Four workers passes. The second
-command compares two recordings you supply.
+command caps both changes. The third also enforces an absolute maximum and
+requires p99 to improve by at least 2 ms.
 
 ```sh
 python -m wakeframe check examples/storm.json --max-lag-ms 100
-python -m wakeframe check current.json --max-lag-ms 50 --baseline previous.json
+python -m wakeframe check current.json --baseline previous.json --max-increase-ms 5 --p99-increase-ms 0
+python -m wakeframe check current.json --baseline previous.json --max-lag-ms 50 --p99-increase-ms -2
 ```
 
-An optional baseline shows **current minus previous** in milliseconds.
-Positive means slower. Only the current run is tested against the limits.
+With only absolute limits, a baseline shows **current minus previous** for
+information. Positive means slower. Absolute limits apply to the current
+run's completed probes. For example, a maximum of 25 ms against a baseline
+of 18 ms passes an absolute limit of 50 ms and exceeds a 5 ms increase limit.
+The combined check exits with code 1.
 The recordings must have the same run count, names in order, probe interval,
 tracing mode and sampling interval. Repeated names match by position.
 For older version 1 files without `probes_only`, a nonzero callback count
@@ -63,7 +82,8 @@ Changes in these can dominate small differences.
 | 3 | `unreliable` | Either recording is empty, lost probes, ends with a probe already overdue by more than a limit, or has fewer than 100 probes in a run when p99 is requested. |
 
 Invalid input takes priority. An unreliable run takes priority over an
-exceeded limit, with any observed breaches still listed for retained probes.
+exceeded limit. Unreliable pairs still list any observed absolute breaches
+for retained probes. They omit changes and cannot pass a comparison.
 Increase capacity for dropped probes. Record longer for a short run. Lost
 callbacks, lost stack samples and sampler failures produce warnings because
 they reduce diagnostic coverage while leaving the saved probe times intact.
@@ -72,7 +92,11 @@ With `--json`, stdout contains one object with `status`, `limits` and ordered
 `runs`. Each run includes its own `status`, `probes` count, `max_lag_ms`,
 `p99_ms`, `exceeded` metric names, `reasons`, `warnings` and `worst`.
 Unavailable measurements are `null`. With a baseline, `baseline` contains
-reference measurements and `delta` includes only reliable, available pairs.
+reference measurements including its own `worst`. The `delta` object includes
+only reliable, available pairs under `max_lag_ms` and `p99_ms`. The `limits`
+and `exceeded` fields use the option names with underscores. For example,
+a maximum increase of 7 ms against a limit of 5 gives `delta.max_lag_ms`
+of 7, `limits.max_increase_ms` of 5 and `"max_increase_ms"` in `exceeded`.
 Invalid recordings or limits produce `status` and `error`. Command syntax
 errors such as missing option arguments print usage to stderr.
 
@@ -83,13 +107,27 @@ that wait, innermost frame first, with its hit count and total samples.
 Without samples it is `null`. Overlap and stack frequency are clues to
 investigate. Neither establishes causation.
 
+For reliable pairs, `worst_change` compares the two peak waits. Its
+`unattributed_ms` is the signed change in uncovered time. The `sites` list
+ranks up to three positive occupancy increases, using all scheduling sites
+before selecting the top three. Each item includes `site`, current
+`occupied_ms`, `baseline_ms` (zero for a new site) and `increase_ms`.
+If either run lost callbacks, Wakeframe warns and omits `worst_change`.
+The two peaks can occur during different work, and a line number can move
+between revisions. Check the source and sampled stacks before drawing
+conclusions. These comparisons do not affect the exit code.
+
 Only completed probes contribute to the maximum and p99. Missed ticks are
 skipped. A blocking call just before shutdown can leave the last probe
 unfinished. The check reports the delay already observed at shutdown as
-`unfinished_lag_ms`. If that lower bound exceeds either requested limit,
-the run is unreliable even if all completed probes passed. This precaution
-also applies to a baseline. It does not establish a p99 breach. Current
-recordings save `next_deadline_ms` for this check. Older files use the last
+`unfinished_lag_ms`. If that delay exceeds an absolute limit in either
+recording, the pair is unreliable even if all completed probes passed.
+For an increase limit, Wakeframe checks an overdue current probe against
+the baseline metric plus the allowed change. It checks an overdue baseline
+probe against the baseline's own completed metric. For example, a baseline
+maximum of 18 ms and a 5 ms increase budget allow up to 23 ms of pending
+delay in the current run and 18 ms in the baseline. This precaution does
+not establish a p99 breach. Current recordings save `next_deadline_ms` for this check. Older files use the last
 deadline and probe cadence to estimate it, allowing for skipped ticks and
 rounding. If rounding leaves two possible deadlines, `unfinished_lag_ms`
 shows the smaller delay. Either delay exceeding a limit makes the result

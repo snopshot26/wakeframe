@@ -70,7 +70,7 @@ def main(argv=None):
     sub = commands.add_parser(
         "check",
         help="check per-run lag budgets in saved JSON",
-        description="Choose one or both limits in milliseconds. Each run must meet every limit.",
+        description="Choose one or more limits in milliseconds. Each run must meet every limit.",
         epilog="Exit codes: 0 pass, 1 exceeded, 2 invalid input, 3 unreliable recording.",
         allow_abbrev=False,
     )
@@ -79,17 +79,31 @@ def main(argv=None):
     sub.add_argument(
         "--p99-ms", metavar="N", help="nearest-rank p99 limit (100+ probes)"
     )
-    sub.add_argument(
-        "--baseline", type=Path, help="matching recording for informational deltas"
-    )
+    sub.add_argument("--baseline", type=Path, help="matching recording for comparisons")
+    for metric in ("max", "p99"):
+        sub.add_argument(
+            f"--{metric}-increase-ms",
+            metavar="N",
+            help=f"largest allowed {metric} change (current minus baseline, may be negative, requires --baseline)",
+        )
     sub.add_argument(
         "--json", action="store_true", help="write machine-readable results to stdout"
     )
-    args = parser.parse_args(argv)
-    if args.command == "check":
-        from .check import check
+    tokens = sys.argv[1:] if argv is None else list(argv)
+    if tokens and tokens[0] == "check":
+        from .check import LABELS, check
 
-        return check(args)
+        # argparse treats signed exponents like -1e-6 as option names.
+        options = {"--" + key.replace("_", "-") for key in LABELS}
+        for i in range(len(tokens) - 1, 0, -1):
+            if (
+                tokens[i - 1] in options
+                and tokens[i].startswith("-")
+                and not tokens[i].startswith("--")
+            ):
+                tokens[i - 1 : i + 1] = [tokens[i - 1] + "=" + tokens[i]]
+        return check(parser.parse_args(tokens))
+    args = parser.parse_args(tokens)
 
     options = dict(
         interval_ms=args.interval_ms,
