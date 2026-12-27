@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "wakeframe"
+version = "0.1.0"
+description = "Attribute asyncio timer lag to neighboring callback scheduling sites"
+readme = "USAGE.md"
+requires-python = ">=3.11,<3.15"
+dependencies = []
+classifiers = ["Programming Language :: Python :: Implementation :: CPython"]
+
+[project.scripts]
+wakeframe = "wakeframe.__main__:main"
+
+[tool.setuptools]
+packages = ["wakeframe"]
+
+[tool.setuptools.package-data]
+wakeframe = ["report.html"]

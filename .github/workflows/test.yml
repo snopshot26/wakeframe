@@ -1,0 +1,27 @@
+name: Verify capture and wheel
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12", "3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m unittest discover -v
+      - run: node tests/report.cjs
+      - run: python -m pip wheel --no-deps . -w dist && python -m pip install dist/*.whl
+      - name: Exercise installed CLI outside checkout
+        run: |
+          cd "$RUNNER_TEMP"
+          wakeframe demo --json sample.json --html report.html
+          python -c "import json; assert all(r['probes'] for r in json.load(open('sample.json'))['runs'])"
+          grep -q 'Storm' report.html
+          ! grep -q __REPORT_JSON__ report.html

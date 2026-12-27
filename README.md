@@ -1,2 +1,42 @@
-# wakeframe
-Find the callbacks behind asyncio lag. A CPython recorder and offline timeline that separate late timers from slow queue resumption.
+# Wakeframe
+
+**Your asyncio service froze for 300 ms. Every callback took about 3 ms. Which line filled the queue?**
+
+Wakeframe records the tasks and callbacks that ran while an event-loop probe was waiting. Open a spike to see how much time each scheduling site occupied, including work from tasks the waiting coroutine never called.
+
+[**Inspect a recorded slowdown**](https://snopshot26.github.io/wakeframe/) · [Capture your script](USAGE.md#try-it-locally) · [Python API](USAGE.md#capture-a-specific-operation)
+
+[![Two runs of the same work. One long queue delays a probe by 328 ms, four workers by 38 ms.](assets/queue.gif)](https://snopshot26.github.io/wakeframe/)
+
+## Find the line in a minute
+
+1. Open **Storm** in the [offline report viewer](https://snopshot26.github.io/wakeframe/). Select the tallest spike.
+2. In **Scheduling sites**, find `tiny_job` and follow its origin to [demo.py](wakeframe/demo.py#L14). That line schedules a hundred tasks at once.
+3. Switch to **Four workers**. The same number of jobs share four workers that yield between jobs. See how the largest delay and the list of neighbours change.
+
+The demo makes two bursts of 100 jobs, each with a blocking 3 ms sleep. In [this recording](examples/storm.json), peak probe delay fell from **328.06 ms to 37.86 ms**. Both runs are instrumented. The example illustrates queue depth, and your timings will vary.
+
+## Record a program
+
+Use standard CPython 3.11–3.14. From this checkout, run the following with no runtime dependencies.
+
+```sh
+python -m wakeframe demo --html demo.html --json demo.json
+python -m wakeframe run --html run.html --json run.json your_script.py
+```
+
+Open `run.html` directly, or import multiple JSON files in the viewer to compare captures locally. Use `python -m pip install .` to install the `wakeframe` command. The target runs normally in your process. Only run trusted code. Reports include file basenames and callback names.
+
+## Why two clocks matter
+
+A probe has a scheduled deadline, an instant when its timer fires, and an instant when the continuation queued by that timer runs. A timer can be on time while its continuation sits behind a burst of work. Wakeframe measures both intervals, clips callback spans to each wait and leaves uncovered time visible.
+
+The probe is a proxy for a waiting task. A scheduling site shows where work entered the queue. A long overlap can include blocking I/O, OS scheduling and other effects. For implementation details see [capture.py](wakeframe/capture.py) and [the reporting contract](USAGE.md).
+
+## Measure the cost of measuring
+
+Full tracing changes scheduling. Compare a normal run with `--probes-only` and full tracing before interpreting small differences. The lighter mode skips the callback hooks and leaves time unattributed.
+
+In one [six-round stress test](examples/observer.csv) with bursts of empty callbacks, the median across rounds of the independent timer’s p99 lateness was 1.21 ms uninstrumented, 1.23 ms with probes and 6.12 ms with full tracing. This workload makes recorder overhead especially visible. [Run the experiment](USAGE.md#measure-the-observer-effect) on your own machine.
+
+Only one capture can be active per process. The recorder temporarily wraps private CPython asyncio internals. Third-party event loops and eager task execution are outside its coverage. See [limits and eviction behaviour](USAGE.md#coverage-and-overhead).

@@ -1,0 +1,66 @@
+# Wakeframe
+
+Find which scheduled callbacks occupied a delayed asyncio probe's wait. Use a standard CPython 3.11–3.14 event loop. The profiler has no runtime dependencies.
+
+## Try it locally
+
+Run from the project root. Installation is optional.
+
+```sh
+python -m wakeframe demo --html comparison.html --json comparison.json
+python -m unittest discover -v
+python -m pip install .
+wakeframe run --interval-ms 10 --capacity 50000 --json capture.json service.py --port 8000
+```
+
+Open the HTML file locally. The default output is `wakeframe.html`. Use distinct file names to keep reports. Existing output files are replaced. Put profiler options before the script name. Remaining arguments go to the script. Run only trusted scripts, which execute normally in this process.
+
+The demo runs two bursts of 100 tasks with a synchronous three-millisecond sleep each. Then four workers share the same number of jobs and yield after each job. Look for the task creation lines in `demo.py`. Capping the number of ready tasks limits the work ahead of the probe. A blocking operation still occupies the loop. Actual timings depend on the machine.
+
+The CLI captures calls to `asyncio.run()` and `asyncio.Runner.run()` on the invoking thread. Sequential calls produce separate runs held in memory until exit. Runner shutdown is outside the recording. Use the context manager for manually driven loops, long services, or a narrower window.
+
+## Capture a specific operation
+
+```python
+import asyncio
+from wakeframe import Wakeframe, write_report
+
+async def main():
+    with Wakeframe(interval_ms=5, capacity=20000, name="Batch") as capture:
+        await asyncio.sleep(0.2)
+    write_report(capture.report(), html_path="batch.html", json_path="batch.json")
+
+asyncio.run(main())
+```
+
+Enter on the event loop thread and exit before reading the report. Each context is single-use. For a manually driven loop, wrap `loop.run_until_complete(...)` with `Wakeframe(loop=loop)`. Developer tools that also modify asyncio handles may conflict. Avoid overlapping captures, including a CLI run of a script containing its own capture.
+
+## What the numbers mean
+
+JSON version 1 contains `version` and an array of `runs`. Each run includes `name`, `duration_ms`, `interval_ms`, `callbacks` (observed executions including probes), `dropped_callbacks`, `dropped_probes` and `probes`. Times are milliseconds relative to the run's monotonic start.
+
+| Probe field | Meaning |
+| --- | --- |
+| `deadline_ms` | Planned time passed to call_at |
+| `fired_ms` | Entry to the timer callback |
+| `resumed_ms` | Entry to the continuation it enqueued with call_soon, a proxy for task resumption |
+| `timer_lag_ms` | Positive part of firing time minus deadline |
+| `resume_lag_ms` | Time between firing and continuation |
+| `lag_ms` | Positive part of resumption time minus deadline |
+| `spans` | Observed callback intervals clipped to the deadline-to-resumption window |
+| `unattributed_ms` | Lag minus covered intervals |
+
+Each span includes `start_ms`, `end_ms`, `site` (basename and scheduling line) and `callback`. Add span lengths by site for total occupancy. asyncio may fire timers slightly early. Missed ticks are skipped to prevent probe backlogs. Captures shorter than one completed probe can be empty.
+
+## Coverage and overhead
+
+* The recorder temporarily intercepts CPython's private Handle execution path and Handle construction, filtered by loop and thread. The CLI also temporarily wraps Runner.run. Hooks are restored on exit, including errors and cancellation. Only one capture per process is supported. Third-party loops and eager task execution are outside the supported coverage.
+* Attribution uses the first visible scheduling frame outside asyncio. Tasks reuse the site of their first observed scheduling. For existing tasks, library wrappers and rescheduled tasks after metadata eviction, this can be a wakeup or framework line. Intervals measure elapsed time including blocking, preemption and error handlers. They show overlap and cannot establish causality.
+* The capacity bounds each callback and probe ring and each metadata cache independently. Dropped counts track evicted records. Unknown origins, callbacks already running at entry, cross-thread submissions, expired metadata, probe dispatch, selector waits and unobserved runtime work can leave gaps. No callback arguments, source text or directory paths are collected. Review report names, function names and file basenames before sharing.
+* Every observed callback incurs timing, metadata and lookup costs. Dense workloads can change significantly. Compare repeated profiled and unprofiled runs with an independent timer before relying on tail latency. The demo compares two profiled workloads and does not measure profiler overhead.
+
+## Measure the observer effect
+
+Use a short, repeatable workload first. Compare an uninstrumented run with timer probes alone and with full callback tracing. To skip Handle instrumentation, pass `--probes-only` before the script or use `Wakeframe(probes_only=True)`. This mode intentionally leaves the whole interval unattributed. The CLI still wraps Runner.run.
+
+After installing from this checkout, run `python tools/overhead.py`. Each round rotates the order of the three modes. An independent two-millisecond sleep measures lateness while batches of empty callbacks run. The output gives a nearest-rank p99 per round and the median p99 per mode. Each round samples a different number of ticks. This deliberately stresses scheduling overhead. Rerun it on an idle machine and measure your own workload before interpreting small timing differences.

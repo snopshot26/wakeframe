@@ -1,0 +1,423 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Wakeframe · asyncio profiler</title>
+<style>
+:root{color-scheme:dark;--bg:#0b1016;--panel:#111922;--rule:#283442;--muted:#a4b3c5;--mint:#66e6cc;--timer:#ff8167;--resume:#ffcb6f;--mono:ui-monospace,"SFMono-Regular",Consolas,"Liberation Mono",monospace}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:#ebf1f7;font:14px/1.5 system-ui,sans-serif}
+main,header,footer{width:min(1220px,94%);margin:auto}
+header,footer,.row,.actions,.brand,.key{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header,footer,.row{justify-content:space-between}
+header{padding:23px 0;border-bottom:1px solid var(--rule)}
+.brand{font-size:22px;letter-spacing:-1px;font-weight:710}
+.mark{display:flex;align-items:center;gap:3px;height:30px}
+.mark i{background:var(--mint);width:4px;height:11px;border-radius:2px}
+.mark i:nth-child(2){height:23px}.mark i:nth-child(3){height:16px}.mark i:nth-child(4){height:29px}
+small,.label,footer,p,.key{color:var(--muted);font-size:13px}
+.brand small{border-left:1px solid var(--rule);padding-left:14px;font-weight:450;letter-spacing:0}
+h1,h2,p{margin:0}
+h1,h2{font-size:18px;font-weight:620;letter-spacing:-.5px}
+h1{font-size:23px}
+button{background:#182431;border:1px solid #344354;color:inherit;font:550 13px system-ui;padding:8px 13px;border-radius:7px;cursor:pointer}
+button:hover:enabled{background:#253745;border-color:var(--mint)}
+button:disabled{opacity:.45;cursor:default}
+button.primary{color:#082821;background:var(--mint);border-color:transparent}
+button.primary:hover:enabled{background:#96fbe4}
+:focus-visible{outline:2px solid #fff;outline-offset:2px}
+.actions{gap:7px}
+#status:empty,#warn:empty{display:none}
+#status,#warn{padding-top:14px;color:var(--resume)}
+.title{margin:24px 0 12px}
+section,aside,.box{min-width:0;background:var(--panel);border:1px solid var(--rule);border-radius:12px}
+.box{max-height:263px;overflow:auto}
+table{width:100%;border-collapse:collapse;text-align:right;font:13px var(--mono);white-space:nowrap}
+th,td{padding:12px 18px}
+th,.label{font:600 11px/1.4 var(--mono);text-transform:uppercase;letter-spacing:1px;color:var(--muted)}
+th{position:sticky;top:0;background:#16202b;z-index:1}
+th:first-child,td:first-child{text-align:left}
+td{border-top:1px solid var(--rule)}
+#runs tr{cursor:pointer}
+#runs tr:hover{background:#1c2b37}
+#runs tr.active{background:#132c2e;box-shadow:inset 3px 0 var(--mint);color:var(--mint)}
+#runs button{border:none;background:none;padding:1px 0;font-size:14px;color:inherit;max-width:28vw;white-space:normal;text-align:left;overflow-wrap:anywhere}
+#runs button:before{content:"";display:inline-block;vertical-align:1px;border:1px solid currentColor;border-radius:50%;width:8px;height:8px;margin-right:10px}
+.active button:before{background:var(--mint)}
+.meter{height:7px;background:#2a3643;border-radius:2px;overflow:hidden;min-width:60px}
+.meter i{display:block;height:100%;background:var(--timer)}
+.peak{color:var(--timer);font-weight:700}
+.grid{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:16px;margin:18px 0}
+section,aside{padding:20px}
+#caption,#probe,.mono,.amount{font:13px/1.55 var(--mono);overflow-wrap:anywhere}
+#caption{margin-top:5px;color:var(--muted)}
+.key{gap:18px;margin:17px 0 7px}
+.key span:before,.dot:before{content:"";background:var(--timer);display:inline-block;width:9px;height:9px;margin-right:7px;border-radius:2px}
+.key span+span:before,.dot.next:before{background:var(--resume)}
+#plot{width:100%;height:212px;display:block;cursor:crosshair}
+#hint{min-height:21px;color:var(--muted);font-size:12px}
+aside{background:linear-gradient(145deg,#182532,var(--panel) 72%)}
+#probe{color:var(--mint)}
+.big{font:600 38px/1.25 var(--mono);letter-spacing:-2px;margin:14px 0;overflow-wrap:anywhere}
+.big small{font-size:18px;letter-spacing:0}
+.track{display:flex;height:8px;overflow:hidden;border-radius:3px;background:#293342;margin-bottom:14px}
+.track i{background:var(--timer)}.track i+i{background:var(--resume)}
+aside .row{margin:8px 0}
+hr{border:0;border-top:1px solid var(--rule);margin:15px 0}
+aside .actions button{padding:6px 10px}
+#strip{width:100%;display:block;height:42px;margin:17px 0 8px;background:repeating-linear-gradient(135deg,#25313d 0 3px,#1b2631 3px 6px);border-radius:5px}
+#sites{margin-top:15px;max-height:330px;overflow:auto}
+.site{display:grid;align-items:center;grid-template-columns:2fr 3fr 1fr 1fr 1fr;gap:14px;padding:11px 0;border-top:1px solid var(--rule);overflow-wrap:anywhere}
+.site>*:nth-child(n+3){text-align:right}
+.site b{color:var(--mint)}
+#scope [aria-pressed=true]{background:#193c3b;color:var(--mint);border-color:#37716c}
+details{margin:20px 0;color:var(--muted);font-size:13px}
+summary{cursor:pointer;color:#e0eaf4}
+details p{max-width:90ch;margin:10px 0}
+footer{padding:16px 0 26px;border-top:1px solid var(--rule)}
+[hidden]{display:none!important}
+@media(max-width:900px){.grid{grid-template-columns:1fr}th,td{padding:11px 9px}.optional{display:none}}
+@media(max-width:600px){main,header,footer{width:94%}section,aside{padding:14px}header{padding:16px 0}.brand small,.narrow{display:none}h1{font-size:20px}.key{gap:11px;font-size:12px}th,td{padding:10px 6px;font-size:11px}#runs button{font-size:12px;max-width:27vw}#runs button:before{margin-right:5px}.site{grid-template-columns:1fr 1fr 1fr;gap:6px}.site>*:nth-child(1),.site>*:nth-child(2){grid-column:1/-1}.site.label>*:nth-child(-n+2){display:none}.site>*:nth-child(3){text-align:left}.actions{gap:5px}button{padding:8px 10px}}
+</style>
+</head>
+<body>
+<header>
+<div class="brand"><span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>Wakeframe <small>asyncio profiler</small></div>
+<div class="actions"><button id="reset">Reset</button><button class="primary" id="open">↑ &nbsp;Import JSON</button><input hidden type="file" id="file" multiple accept=".json,application/json"></div>
+</header>
+<main>
+<p role="status" id="status"></p>
+<div class="row title"><h1>Event loop delay</h1><p id="count"></p></div>
+<div class="box" id="table">
+<table aria-label="Run comparison, times in milliseconds">
+<thead><tr><th>Run</th><th class="optional">Duration</th><th class="narrow">Callbacks</th><th>Probes</th><th class="narrow">P50</th><th>P95</th><th>Peak</th><th class="optional" style="width:19%">Relative peak</th></tr></thead>
+<tbody id="runs"></tbody>
+</table>
+</div>
+<p id="warn"></p>
+<div id="analysis">
+<div class="grid">
+<section>
+<div class="row"><h2>Delay timeline</h2><div class="actions"><button id="out" aria-label="Zoom out">−</button><button id="zoom" aria-label="Zoom in">+</button><button id="fit">Fit</button><button id="peak">Peak</button></div></div>
+<div id="caption"></div>
+<div class="key"><span>Timer lag</span><span>Continuation lag</span></div>
+<canvas id="plot" aria-label="Delay by deadline in milliseconds. Use the probe controls to inspect individual values."></canvas>
+<p id="hint" class="mono"></p>
+</section>
+<aside>
+<div class="row"><strong id="probe"></strong><div class="actions"><button id="prev" aria-label="Previous probe">←</button><button id="next" aria-label="Next probe">→</button></div></div>
+<div id="reading" aria-live="polite"></div>
+</aside>
+</div>
+<section>
+<div class="row"><h2>Scheduling sites</h2><div class="actions" id="scope"><button id="single">Selected probe</button><button id="all">Whole run</button></div></div>
+<canvas id="strip" aria-label="Recorded spans in chronological order. Stripes indicate gaps."></canvas>
+<p id="coverage"></p>
+<div id="sites"></div>
+</section>
+</div>
+<details>
+<summary>How to read this capture</summary>
+<p>All times are in milliseconds. Each bar starts at the planned deadline and spans the wait to resumption. Height shows total delay. Timer lag measures late firing. Continuation lag measures the wait from firing to the next ready-queue callback, a proxy for task resumption. Early firing can make this interval longer than the delay shown.</p>
+<p>P50 and P95 use the nearest rank over retained probes. Missed ticks are skipped. The peak is the longest delay. Use + to zoom around a selected probe and Fit to see the full run.</p>
+<p>Scheduling sites show where callbacks were scheduled. Occupancy counts elapsed time overlapping probe waits, including blocking. Overlap alone does not prove cause. Stripes mark gaps in coverage, including unobserved work. Whole run joins the probe waits in order, omitting time between them.</p>
+<p>Choose one or more Wakeframe version 1 JSON files together to compare runs. Reset restores the embedded capture. Data stays in this page.</p>
+</details>
+</main>
+<footer><span>Wakeframe &nbsp; / &nbsp; asyncio profiler</span><span>Local analysis · No uploads</span></footer>
+<script type="application/json" id="data">__REPORT_JSON__</script>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const fmt = n => n === undefined ? '—' : n > 0 && n < .01 ? '<0.01' : n.toFixed(2);
+const ms = n => fmt(n) + ' ms';
+const count = n => n.toLocaleString('en-US');
+const make = (tag, text, cls='') => {
+  const el = document.createElement(tag);
+  el.className = cls;
+  el.textContent = text;
+  return el;
+};
+function parse(raw) {
+  const data = JSON.parse(raw);
+  const ok = value => { if (!value) throw Error('Invalid capture'); };
+  const times = (obj, keys) => keys.split(' ').every(k => Number.isFinite(obj[k]) && obj[k]>=0 && obj[k]<=Number.MAX_SAFE_INTEGER);
+  ok(data.version === 1 && Array.isArray(data.runs));
+  for (const r of data.runs) {
+    ok(typeof r.name==='string' && times(r,'duration_ms interval_ms') && r.interval_ms>0 && Array.isArray(r.probes));
+    for (const k of ['callbacks','dropped_callbacks','dropped_probes']) ok(Number.isSafeInteger(r[k]) && r[k]>=0);
+    let previous = -1;
+    for (const p of r.probes) {
+      ok(times(p,'deadline_ms fired_ms resumed_ms lag_ms timer_lag_ms resume_lag_ms unattributed_ms'));
+      ok(p.deadline_ms >= previous && p.resumed_ms >= p.fired_ms && Array.isArray(p.spans));
+      previous = p.deadline_ms;
+      // Timestamps are rounded to six fractional milliseconds.
+      const near = (a,b) => Math.abs(a-b) <= 0.00001;
+      ok(near(p.lag_ms, Math.max(0,p.resumed_ms-p.deadline_ms)));
+      ok(near(p.timer_lag_ms, Math.max(0,p.fired_ms-p.deadline_ms)));
+      ok(near(p.resume_lag_ms, p.resumed_ms-p.fired_ms));
+      let cursor = p.deadline_ms, occupied = 0;
+      for (const s of p.spans) {
+        ok(times(s,'start_ms end_ms') && s.start_ms<=s.end_ms && s.start_ms>=p.deadline_ms && s.end_ms<=p.resumed_ms);
+        ok(s.start_ms >= cursor);
+        cursor = s.end_ms;
+        occupied += s.end_ms-s.start_ms;
+        ok(typeof s.callback==='string' && typeof s.site==='string');
+      }
+      ok(near(occupied+p.unattributed_ms,p.lag_ms));
+    }
+  }
+  return data.runs;
+}
+let runs, run, current, index, topIndex, start, end, duration, whole, rows, version=0;
+function show(input) {
+  runs = input;
+  $('runs').replaceChildren();
+  $('count').textContent = runs.length ? count(runs.length)+' run'+(runs.length===1?'':'s')+' · milliseconds' : 'No runs in this capture';
+  $('table').hidden = !runs.length;
+  $('analysis').hidden = true;
+  $('warn').textContent = '';
+  rows = [];
+  let max = 0;
+  for (const [i,r] of runs.entries()) {
+    const values = r.probes.map(p=>p.lag_ms).sort((a,b)=>a-b);
+    const peak = values.at(-1);
+    max = Math.max(max, peak || 0);
+    const row = make('tr','');
+    const btn = make('button',r.name || 'Run '+(i+1));
+    const title = make('td','');
+    title.append(btn);
+    const q = x => fmt(values[Math.ceil(x*values.length)-1]);
+    const meter = make('div','','meter');
+    const fill = make('i','');
+    meter.append(fill);
+    const cell = make('td','','optional');
+    cell.append(meter);
+    row.append(title, make('td',fmt(r.duration_ms),'optional'),make('td',count(r.callbacks),'narrow'),
+      make('td',count(values.length)),make('td',q(.5),'narrow'),make('td',q(.95)),make('td',fmt(peak),'peak'),cell);
+    row.onclick = () => selectRun(i);
+    rows.push({row,btn,fill,peak});
+    $('runs').append(row);
+  }
+  for (const item of rows) item.fill.style.width = (item.peak || 0)/(max || 1)*100+'%';
+  if (runs.length) selectRun(0);
+}
+function selectRun(i) {
+  rows.forEach(({row,btn},j)=>{
+    row.classList.toggle('active',i===j);
+    btn.setAttribute('aria-pressed',i===j);
+  });
+  run = runs[i];
+  current = run.probes;
+  whole = false;
+  const messages = [];
+  if (run.dropped_callbacks || run.dropped_probes) messages.push('Dropped records · '+count(run.dropped_callbacks)+' callbacks, '+count(run.dropped_probes)+' probes.');
+  if (!current.length) messages.push('No completed probes. Try a longer capture or a shorter interval.');
+  $('warn').textContent = messages.join(' ');
+  $('analysis').hidden = !current.length;
+  if (!current.length) return;
+  topIndex = current.reduce((best,p,j)=>p.lag_ms>current[best].lag_ms?j:best,0);
+  duration = Math.max(run.duration_ms,current.at(-1).deadline_ms,current.at(-1).resumed_ms,.001);
+  start = 0;
+  end = duration;
+  pick(topIndex);
+}
+function pick(i) {
+  index = i;
+  const p = current[i];
+  if (p.deadline_ms<start || p.deadline_ms>end) center(end-start);
+  $('prev').disabled = !i;
+  $('next').disabled = i===current.length-1;
+  $('probe').textContent = 'Probe '+count(i+1)+' / '+count(current.length);
+  const big = make('div',fmt(p.lag_ms),'big');
+  big.append(make('small',' ms'));
+  const track = make('div','','track');
+  for (const n of [p.timer_lag_ms,p.resume_lag_ms]) {
+    const part = make('i','');
+    part.style.width = n/(p.timer_lag_ms+p.resume_lag_ms || 1)*100+'%';
+    track.append(part);
+  }
+  const line = (name,value,cls='') => {
+    const row = make('div','','row');
+    row.append(make('small',name,cls),make('span',ms(value),'mono'));
+    return row;
+  };
+  $('reading').replaceChildren(big,track,line('Timer lag',p.timer_lag_ms,'dot'),line('Continuation lag',p.resume_lag_ms,'dot next'),
+    make('hr',''),line('Deadline',p.deadline_ms),line('Timer fired',p.fired_ms),line('Resumed',p.resumed_ms));
+  draw();
+  if (!whole) sites();
+}
+function surface(id) {
+  const el = $(id), w=el.clientWidth, h=el.clientHeight;
+  const scale = Math.min(devicePixelRatio || 1,3);
+  el.width=w*scale;
+  el.height=h*scale;
+  const ctx=el.getContext('2d');
+  ctx.scale(scale,scale);
+  return [ctx,w,h];
+}
+function center(width) {
+  width=Math.min(duration,Math.max(width,.000001));
+  start=Math.max(0,Math.min(duration-width,current[index].deadline_ms-width/2));
+  end=start+width;
+}
+function draw() {
+  const [ctx,w] = surface('plot');
+  const x = t => 44+(w-54)*(t-start)/(end-start);
+  const peak=current[topIndex].lag_ms;
+  const cap = peak || 1;
+  $('caption').textContent = run.name+' · '+ms(run.interval_ms)+' interval';
+  $('zoom').disabled=end-start<=Math.max(.00001,run.interval_ms/2);
+  $('out').disabled=$('fit').disabled=start===0 && end===duration;
+  ctx.font='11px monospace';
+  ctx.textAlign='right';
+  for(let i=0;i<=4;i++){
+    const y=15+i*41;
+    ctx.fillStyle='#2a3744';
+    ctx.fillRect(44,y,w-54,1);
+    ctx.fillStyle='#a4b3c5';
+    ctx.fillText(String(Number((cap*(4-i)/4).toPrecision(3))),39,y+4,39);
+    if(w<420 && i%2) continue;
+    const t=start+(end-start)*i/4;
+    ctx.textAlign=i===4?'right':i===0?'left':'center';
+    ctx.fillText(String(Number(t.toFixed(2))),x(t),201,(w-54)/4);
+    ctx.textAlign='right';
+  }
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(42,0,w-48,180);
+  ctx.clip();
+  const selected=current[index];
+  function bar(p,active) {
+    const a=x(p.deadline_ms), width=Math.max(2,x(p.resumed_ms)-a);
+    const height=Math.max(2,p.lag_ms/cap*164);
+    const timer=Math.min(height,p.timer_lag_ms/cap*164);
+    const ratio=p.timer_lag_ms/(p.timer_lag_ms+p.resume_lag_ms || 1);
+    const split=height<=2?height*ratio:timer;
+    ctx.fillStyle='#ff8167';
+    ctx.fillRect(a,179-split,width,split);
+    ctx.fillStyle='#ffcb6f';
+    ctx.fillRect(a,179-height,width,height-split);
+    if(active) {
+      ctx.strokeStyle='#66e6cc';
+      ctx.lineWidth=1.5;
+      ctx.strokeRect(a-1,177-height,width+2,height+3);
+      ctx.fillStyle='#66e6cc';
+      ctx.fillRect(a-1,5,1,173);
+    }
+  }
+  for(const p of current) if(p!==selected && p.resumed_ms>=start && p.deadline_ms<=end) bar(p,false);
+  bar(selected,true);
+  ctx.restore();
+  hint();
+}
+function hint(i) {
+  $('hint').textContent = i===undefined?'Click a bar to inspect · Deadline (ms)': 'Probe '+(i+1)+' · '+ms(current[i].deadline_ms)+' → '+ms(current[i].lag_ms)+' lag';
+}
+function nearest(e) {
+  const time=start+(end-start)*(e.offsetX-44)/Math.max(1,$('plot').clientWidth-54);
+  let a=0,b=current.length;
+  while(a<b){
+    const mid=(a+b)>>1;
+    if(current[mid].deadline_ms<time) a=mid+1;
+    else b=mid;
+  }
+  return a===current.length || (a && time-current[a-1].resumed_ms<current[a].deadline_ms-time)?a-1:a;
+}
+function sites() {
+  $('single').setAttribute('aria-pressed',!whole);
+  $('all').setAttribute('aria-pressed',whole);
+  const probes=whole?current:[current[index]];
+  const total=probes.reduce((sum,p)=>sum+p.lag_ms,0);
+  const gap=probes.reduce((sum,p)=>sum+p.unattributed_ms,0);
+  const [ctx,w,h]=surface('strip');
+  const groups=new Map();
+  let offset=0;
+  const unit=w/(total || 1);
+  for(const p of probes){
+    for(const s of p.spans){
+      const length=s.end_ms-s.start_ms;
+      if(!groups.has(s.site)) groups.set(s.site,{site:s.site,names:new Set(),length:0,n:0});
+      const group=groups.get(s.site);
+      group.names.add(s.callback);
+      group.length+=length;
+      group.n++;
+      const x=(offset+s.start_ms-p.deadline_ms)*unit;
+      ctx.fillStyle=group.n%2?'#4fcab8':'#72e8ce';
+      ctx.fillRect(x,0,Math.max(.5,length*unit-.8),h);
+    }
+    offset+=p.lag_ms;
+  }
+  $('coverage').textContent = run.probes_only?'Probes only · Callback recording was disabled.':ms(total)+' delay · '+ms(gap)+' unattributed (striped)';
+  const list=$('sites');
+  list.replaceChildren();
+  if(!groups.size){
+    if(!run.probes_only) list.append(make('p','No recorded callbacks overlap this wait.'));
+    return;
+  }
+  const head=make('div','','site label');
+  for(const label of ['Site','Callbacks','Spans','Occupancy','Share']) head.append(make('span',label));
+  list.append(head);
+  const records=Array.from(groups.values()).sort((a,b)=>b.length-a.length);
+  let cursor=0;
+  function page(){
+    const limit=Math.min(records.length,cursor+100);
+    while(cursor<limit){
+      const g=records[cursor++];
+      const row=make('div','','site mono');
+      row.append(make('b',g.site),make('span',Array.from(g.names).join(', ')),make('span',count(g.n)),
+        make('span',ms(g.length)),make('span',(g.length/(total||1)*100).toFixed(1)+'%'));
+      list.append(row);
+    }
+    if(cursor<records.length){
+      const more=make('button','More sites');
+      more.onclick=()=>{more.remove();page()};
+      list.append(more);
+    }
+  }
+  page();
+}
+$('plot').onmousemove=e=>hint(nearest(e));
+$('plot').onmouseleave=()=>hint();
+$('plot').onclick=e=>pick(nearest(e));
+$('single').onclick=()=>{whole=false;sites()};
+$('all').onclick=()=>{whole=true;sites()};
+$('prev').onclick=()=>pick(index-1);
+$('next').onclick=()=>pick(index+1);
+$('peak').onclick=()=>pick(topIndex);
+$('fit').onclick=()=>{start=0;end=duration;draw()};
+$('zoom').onclick=()=>{center((end-start)/2);draw()};
+$('out').onclick=()=>{center((end-start)*2);draw()};
+window.addEventListener('resize',()=>{if(!$('analysis').hidden){draw();sites()}});
+$('open').onclick=()=>$('file').click();
+$('file').onchange=async e=>{
+  const files=Array.from(e.target.files);
+  e.target.value='';
+  if(!files.length) return;
+  const token=++version;
+  $('status').textContent='Reading capture…';
+  try {
+    const input=[];
+    for(const file of files) {
+      const parsed=parse(await file.text());
+      for(const item of parsed) input.push(item);
+    }
+    if(token!==version) return;
+    show(input);
+    $('status').textContent='Imported '+count(files.length)+' file'+(files.length===1?'':'s')+' locally.';
+  } catch {
+    if(token===version) $('status').textContent='Could not import. Choose valid Wakeframe version 1 JSON files.';
+  }
+};
+function reset() {
+  version++;
+  $('status').textContent='';
+  try {show(parse($('data').textContent))}
+  catch {show([]);$('status').textContent='No valid embedded capture. Import a Wakeframe JSON file.'}
+}
+$('reset').onclick=reset;
+reset();
+</script>
+</body>
+</html>

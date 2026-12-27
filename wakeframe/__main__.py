@@ -1,0 +1,115 @@
+"""Command-line entry point."""
+
+import argparse
+import asyncio
+from pathlib import Path
+import runpy
+import sys
+import threading
+
+from .capture import Wakeframe
+from .demo import demo
+from .output import same_file, write_report
+
+
+def _script(path, args, report, options):
+    """Capture sequential Runner.run calls in a Python file's main thread."""
+    original = asyncio.Runner.run
+    owner = threading.get_ident()
+
+    def instrument(runner, *a, **kw):
+        if (
+            threading.get_ident() != owner
+            or asyncio.events._get_running_loop() is not None
+        ):
+            return original(runner, *a, **kw)
+        capture = Wakeframe(loop=runner.get_loop(), name=path.name, **options)
+        try:
+            with capture:
+                return original(runner, *a, **kw)
+        finally:
+            if capture._finished:
+                report["runs"].extend(capture.report()["runs"])
+
+    argv, search_path = sys.argv, sys.path
+    try:
+        sys.argv = [str(path), *args]
+        sys.path = [str(path.resolve().parent), *search_path]
+        asyncio.Runner.run = instrument
+        runpy.run_path(str(path), run_name="__main__")
+    finally:
+        asyncio.Runner.run = original
+        sys.argv, sys.path = argv, search_path
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        prog="wakeframe", description="Profile asyncio scheduling lag"
+    )
+    commands = parser.add_subparsers(dest="command", required=True)
+    for command in ("demo", "run"):
+        sub = commands.add_parser(command)
+        sub.add_argument("--html", type=Path, default=Path("wakeframe.html"))
+        sub.add_argument("--json", type=Path)
+        sub.add_argument("--interval-ms", type=float, default=10)
+        sub.add_argument("--capacity", type=int, default=50_000)
+        sub.add_argument(
+            "--probes-only",
+            action="store_true",
+            help="measure lag without tracing callback origins",
+        )
+        if command == "run":
+            sub.add_argument("script", type=Path)
+            sub.add_argument("args", nargs=argparse.REMAINDER)
+    args = parser.parse_args(argv)
+    options = dict(
+        interval_ms=args.interval_ms,
+        capacity=args.capacity,
+        probes_only=args.probes_only,
+    )
+    try:
+        Wakeframe(**options)
+    except ValueError as error:
+        parser.error(str(error))
+    # The target program can change working directory before it exits.
+    args.html = args.html.absolute()
+    if args.json:
+        args.json = args.json.absolute()
+    if args.json and same_file(args.json, args.html):
+        parser.error("choose separate HTML and JSON files")
+    if args.command == "run":
+        if not args.script.is_file():
+            parser.error("script must be an existing Python file")
+        if any(p and same_file(p, args.script) for p in (args.json, args.html)):
+            parser.error("output would overwrite the script")
+    report = {"version": 1, "runs": []}
+    try:
+        if args.command == "demo":
+            report = asyncio.run(demo(**options))
+        else:
+            _script(args.script, args.args, report, options)
+    finally:
+        if report["runs"]:
+            failure = sys.exception()
+            try:
+                write_report(report, html_path=args.html, json_path=args.json)
+            except OSError as error:
+                if failure is None:
+                    raise
+                failure.add_note(f"Could not write Wakeframe report: {error}")
+
+            for run in report["runs"]:
+                probes = run["probes"]
+                peak = max((probe["lag_ms"] for probe in probes), default=None)
+                result = (
+                    f"peak lag {peak:.2f} ms"
+                    if peak is not None
+                    else "no completed probes"
+                )
+                print(f"{run['name']}: {len(probes)} probes, {result}", file=sys.stderr)
+    if not report["runs"]:
+        parser.error("no asyncio.run or asyncio.Runner.run call observed")
+
+
+if __name__ == "__main__":
+    main()
