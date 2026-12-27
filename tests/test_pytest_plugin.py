@@ -21,6 +21,7 @@ class PluginTests(unittest.TestCase):
             script = root / "test_queue.py"
             script.write_text(
                 """import asyncio
+import time
 import pytest
 
 
@@ -30,6 +31,7 @@ async def test_queue(label, wakeframe_capture):
     with wakeframe_capture(interval_ms=2):
         await asyncio.sleep(0.04)
     with wakeframe_capture(interval_ms=2, probes_only=False):
+        asyncio.get_running_loop().call_soon(time.sleep, .015)
         await asyncio.sleep(0.04)
         assert False, "original test failure"
 
@@ -77,6 +79,13 @@ def test_unused(wakeframe_capture):
                 runs = read_runs(dest / "capture.json")
                 self.assertEqual([r["probes_only"] for r in runs], [True, False])
                 self.assertTrue(all(r["probes"] for r in runs))
+                self.assertTrue(
+                    any(
+                        span["site"].startswith("test_queue.py:")
+                        for p in runs[1]["probes"]
+                        for span in p["spans"]
+                    )
+                )
                 names.append([r["name"] for r in runs])
                 self.assertNotIn("test/param", str(names[-1]))
             self.assertEqual(names[0], names[1])

@@ -7,42 +7,55 @@ import runpy
 import sys
 import threading
 
-from .capture import Wakeframe
+from .capture import Wakeframe, _warn_hook_change
 from .demo import demo
 from .output import same_file, write_report
 
 
 def _script(path, args, report, options):
     """Capture sequential Runner.run calls in a Python file's main thread."""
-    original = asyncio.Runner.run
+    # The script may rebind asyncio.Runner. Restore the class we patched.
+    runner_type = asyncio.Runner
+    original = runner_type.run
     owner = threading.get_ident()
+    source_root = path.absolute().parent
 
-    def instrument(runner, *a, **kw):
-        if threading.get_ident() != owner:
-            return original(runner, *a, **kw)
+    def instrument(self, *a, **kw):
+        if owner is None or threading.get_ident() != owner:
+            return original(self, *a, **kw)
         try:
             asyncio.get_running_loop()
         except RuntimeError:
             pass
         else:
-            return original(runner, *a, **kw)
-        capture = Wakeframe(loop=runner.get_loop(), name=path.name, **options)
+            return original(self, *a, **kw)
+        capture = Wakeframe(
+            loop=self.get_loop(), name=path.name, source_root=source_root, **options
+        )
         try:
             with capture:
-                return original(runner, *a, **kw)
+                return original(self, *a, **kw)
         finally:
             if capture._finished:
                 report["runs"].extend(capture.report()["runs"])
 
     argv, search_path = sys.argv, sys.path
+    failure = None
     try:
         sys.argv = [str(path), *args]
         sys.path = [str(path.resolve().parent), *search_path]
-        asyncio.Runner.run = instrument
+        runner_type.run = instrument
         runpy.run_path(str(path), run_name="__main__")
+    except BaseException as error:
+        failure = error
+        raise
     finally:
-        asyncio.Runner.run = original
+        owner = report = None
         sys.argv, sys.path = argv, search_path
+        if vars(runner_type).get("run") is instrument:
+            runner_type.run = original
+        else:
+            _warn_hook_change("asyncio.Runner.run changed during capture.", failure)
 
 
 def main(argv=None):

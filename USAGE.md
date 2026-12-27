@@ -277,7 +277,7 @@ even if a task was scheduled elsewhere. Whole run combines all completed waits.
 One helper thread checks the deadline, then uses `sys._current_frames()` only
 when a probe is due. The API briefly returns all threads. Wakeframe walks only
 the captured loop thread, stopping at asyncio internals or 16 Python frames.
-It records basenames and line numbers only. Version 1 runs with sampling add
+It uses the same file labels as scheduling sites. Version 1 runs with sampling add
 `sample_ms`, `sampling_failed` and `dropped_samples` (evictions from a separate
 capacity-sized ring). Each probe adds `samples` with `at_ms` and an innermost-first
 `stack`. Samples outside completed waits are omitted. A sampling error stops
@@ -304,13 +304,31 @@ JSON version 1 contains `version` and an array of `runs`. Each new run includes 
 | `spans` | Observed callback intervals clipped to the deadline-to-resumption window |
 | `unattributed_ms` | Lag minus covered intervals |
 
-Each span includes `start_ms`, `end_ms`, `site` (basename and scheduling line) and `callback`. Add span lengths by site for total occupancy. asyncio may fire timers slightly early. Missed ticks are skipped to prevent probe backlogs. Captures shorter than one completed probe can be empty.
+Each span includes `start_ms`, `end_ms`, `site` (file label and scheduling line) and `callback`. Add span lengths by site for total occupancy. asyncio may fire timers slightly early. Missed ticks are skipped to prevent probe backlogs. Captures shorter than one completed probe can be empty.
+
+### Match sites across runs
+
+Ordinary files at the source root appear as `service.py:12`. Files in other
+directories include a tag, for example `78f50f0f22a3d595@worker.py:12`.
+The tag distinguishes files with the same basename and line even when one
+of them is absent from the baseline. The CLI uses the script directory as
+the root, pytest uses its project root, and `Wakeframe()` uses the working
+directory at entry. Set `Wakeframe(source_root=project_dir)` to choose a
+consistent root when launching from different directories.
+
+To identify a tagged file, take the first 16 hexadecimal digits of SHA-256
+of its UTF-8 path relative to the root, using forward slashes. Names over
+120 characters or containing `@` are tagged too. Paths on a different
+Windows drive use the full path as hash input. Only labels appear in the
+report. Tags can reveal a guessed path and are not an anonymity guarantee.
+External dependencies can change tags between environments. Older recordings
+used bare basenames throughout, so refresh baselines before comparing sites.
 
 ## Coverage and overhead
 
-* Full tracing temporarily intercepts CPython's private Handle execution path and Handle construction, filtered by loop and thread. The CLI also temporarily wraps Runner.run. Hooks are restored on exit, including errors and cancellation. Only one capture per process is supported. Callback tracing excludes third-party loops, custom loop subclasses and eager task execution.
+* Full tracing temporarily intercepts CPython's private Handle execution path and Handle construction, filtered by loop and thread. If another tool has already wrapped these methods, use `probes_only=True` or `--probes-only`. The CLI also temporarily wraps Runner.run. On exit, including errors and cancellation, Wakeframe removes its own hooks. If another tool replaced a hook, Wakeframe warns, leaves the replacement in place and disables its own wrapper. Discard attribution for that run. Only one capture per process is supported. Callback tracing excludes third-party loops, custom loop subclasses and eager task execution.
 * Attribution uses the first visible scheduling frame outside asyncio. Tasks reuse the site of their first observed scheduling. For existing tasks, library wrappers and rescheduled tasks after metadata eviction, this can be a wakeup or framework line. Intervals measure elapsed time including blocking, preemption and error handlers. They show overlap and cannot establish causality.
-* The capacity bounds each callback and probe ring and each metadata cache independently. Dropped counts track evicted records. Unknown origins, callbacks already running at entry, cross-thread submissions, expired metadata, probe dispatch, selector waits and unobserved runtime work can leave gaps. No callback arguments, source text or directory paths are collected. Review report names, function names and file basenames before sharing.
+* The capacity bounds each callback and probe ring and each metadata cache independently. Dropped counts track evicted records. Unknown origins, callbacks already running at entry, cross-thread submissions, expired metadata, probe dispatch, selector waits and unobserved runtime work can leave gaps. Reports omit callback arguments, source text and directory paths. Review report names, function names and file labels before sharing.
 * Every observed callback incurs timing, metadata and lookup costs. Dense workloads can change significantly. Compare repeated profiled and unprofiled runs with an independent timer before relying on tail latency. The demo compares two profiled workloads and does not measure profiler overhead.
 
 ## Measure the observer effect

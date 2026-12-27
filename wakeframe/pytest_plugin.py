@@ -39,6 +39,7 @@ def wakeframe_capture(request, tmp_path_factory):
             capacity=capacity,
             probes_only=probes_only,
             sample_ms=sample_ms,
+            source_root=request.config.rootpath,
         )
         with window:
             windows.append(window)

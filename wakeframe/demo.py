@@ -28,6 +28,9 @@ async def four_workers():
 
 
 async def demo(**options):
+    from pathlib import Path
+
+    options.setdefault("source_root", Path(__file__).parent)
     runs = []
     for name, workload in [("Storm", storm), ("Four workers", four_workers)]:
         with Wakeframe(name=name, **options) as capture:

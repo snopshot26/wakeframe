@@ -18,6 +18,8 @@ Wakeframe records the tasks and callbacks that ran while an event-loop probe was
 
 Start with timing only. Full tracing hooks CPython internals and can change queue latency. The viewer and CI checker flag mismatched loop implementations. On uvloop, treat submillisecond delays as unresolved. [Timing guide](USAGE.md#measure-lag-without-tracing-callbacks)
 
+**Comparing two checkouts?** Two packages can both schedule work at `worker.py:12`. Wakeframe prefixes nested file names with a short tag derived from the relative path. Moving the project as a whole keeps that tag stable. [Choose a source root](USAGE.md#match-sites-across-runs) and refresh old baselines before comparing scheduling sites.
+
 ## Find the line in a minute
 
 1. Open **Storm** in the [offline report viewer](https://snopshot26.github.io/wakeframe/). Select the tallest spike.
@@ -45,7 +47,7 @@ The export runs offline. Review file names, callback names and sampled stacks be
 
 ## Stop a slowdown before it ships
 
-[Download the wheel](https://github.com/snopshot26/wakeframe/releases/latest) for CPython 3.11–3.14. Install it with `python -m pip install ./wakeframe-0.5.0-py3-none-any.whl`. Record the same workload on the reference revision and on the candidate. Use the same script name, loop, interpreter and capture settings.
+[Download the wheel](https://github.com/snopshot26/wakeframe/releases/latest) for CPython 3.11–3.14. Install it with `python -m pip install ./wakeframe-0.6.0-py3-none-any.whl`. Record the same workload on the reference revision and on the candidate. Use the same script name, loop, interpreter and capture settings.
 
 ```sh
 # Reference revision
@@ -118,3 +120,14 @@ python -m wakeframe run --sample-ms 5 --html thread.html --json thread.json exam
 ```
 
 Open either HTML report and import both JSON files together. In the inline run, inspect the longest delay. The scheduling site points to the [entry point](examples/pack.py#L21). Stack samples can also include the [compression call](examples/pack.py#L12). In the second run that call moves to a worker thread. The sampler only follows the event-loop thread, so the absence of that line does not measure how much CPU the worker used.
+
+## Verify a release
+
+[Distribution checks](https://github.com/snopshot26/wakeframe/actions/workflows/distribution.yml) rebuild the archives and compare every attached file byte for byte on release publication. The package test installs the wheel and runs the demo and trace export on Linux, Windows and macOS. It checks the resulting data without imposing machine-specific timing thresholds.
+
+Starting with v0.6.0, check out the matching tag on Linux with Python 3.12. Download all release assets into `downloaded/`, excluding GitHub's automatic source archives. From a clean checkout and fresh environment run
+
+```sh
+python -m pip install setuptools==84.2.1 wheel==0.48.0 packaging==26.4
+python tools/distribution.py rebuilt --verify downloaded
+```

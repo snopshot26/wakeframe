@@ -1,4 +1,5 @@
 import asyncio
+from pathlib import Path
 import sys
 import threading
 import time
@@ -20,7 +21,12 @@ class Sampling(unittest.IsolatedAsyncioTestCase):
                 Wakeframe(sample_ms=value)
 
     async def test_blocking_line_and_window(self):
-        with Wakeframe(sample_ms=1, interval_ms=5, probes_only=True) as cap:
+        with Wakeframe(
+            sample_ms=1,
+            interval_ms=5,
+            probes_only=True,
+            source_root=Path(__file__).parent,
+        ) as cap:
             line = sys._getframe().f_lineno + 1
             time.sleep(0.05)
             await asyncio.sleep(0.02)

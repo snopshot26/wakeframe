@@ -16,7 +16,7 @@ class CaptureTests(unittest.IsolatedAsyncioTestCase):
         async def busy():
             time.sleep(0.004)
 
-        with Wakeframe(interval_ms=2) as capture:
+        with Wakeframe(interval_ms=2, source_root=Path(__file__).parent) as capture:
             line = inspect.currentframe().f_lineno + 1
             tasks = [asyncio.create_task(busy()) for _ in range(6)]
             await asyncio.gather(*tasks)
@@ -42,7 +42,7 @@ class CaptureTests(unittest.IsolatedAsyncioTestCase):
         errors, values = [], []
         loop.set_exception_handler(lambda _, ctx: errors.append(ctx))
         try:
-            with Wakeframe(interval_ms=1) as capture:
+            with Wakeframe(interval_ms=1, source_root=Path(__file__).parent) as capture:
                 loop.call_later(0.001, values.append, 1).cancel()
                 loop.call_soon(int, "x")
                 line = inspect.currentframe().f_lineno + 1

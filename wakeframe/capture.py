@@ -3,22 +3,57 @@
 import asyncio
 import functools
 import math
+import os
 import sys
 import threading
 import types
+import warnings
 import weakref
 from collections import OrderedDict, deque
 from contextlib import ExitStack
+from hashlib import sha256
 
 _exclusive = threading.Lock()
 
 
-def _location(frame):
-    name = frame.f_code.co_filename.replace("\\", "/").rsplit("/", 1)[-1]
-    return f"{name[:120]}:{frame.f_lineno}"
+def _warn_hook_change(message, failure):
+    """Keep application failures and cancellation visible under -Werror."""
+    try:
+        warnings.warn(message, RuntimeWarning, stacklevel=2)
+    except RuntimeWarning:
+        if failure is None:
+            raise
+        failure.add_note(message)
 
 
-def _snapshot(thread_id):
+def _locations(root, capacity):
+    # Freeze both anchors before collecting frames, including on the sampler thread.
+    cwd = os.getcwd()
+    root = os.path.abspath(root) if root is not None else cwd
+
+    @functools.lru_cache(maxsize=min(capacity, 1024))
+    def label(filename):
+        path = os.path.normpath(os.path.join(cwd, filename))
+        try:
+            key = os.path.relpath(path, root)
+        except ValueError:  # Different Windows drives.
+            key = path
+        key = key.replace(os.sep, "/")
+        name = key.replace("\\", "/").rsplit("/", 1)[-1]
+        # Tag independently of discovery order, even if only one file occurs in
+        # a recording. Include the full name before truncating for display.
+        if key == name and len(name) <= 120 and "@" not in name:
+            return name
+        tag = sha256(key.encode("utf-8", "surrogatepass")).hexdigest()[:16]
+        return f"{tag}@{name[:120]}"
+
+    def location(frame):
+        return f"{label(frame.f_code.co_filename)}:{frame.f_lineno}"
+
+    return location
+
+
+def _snapshot(thread_id, location):
     # Drop the other threads immediately. Keep only strings between ticks.
     frame = sys._current_frames().get(thread_id)
     lines = []
@@ -32,14 +67,14 @@ def _snapshot(thread_id):
             ):
                 break
             if frame.f_lineno is not None:
-                lines.append(_location(frame))
+                lines.append(location(frame))
             frame = frame.f_back
         return lines
     finally:
         del frame
 
 
-def _site():
+def _site(location):
     # Skip this module and asyncio's own scheduling helpers.
     frame = sys._getframe(2)
     try:
@@ -53,7 +88,7 @@ def _site():
                 and getattr(spec, "name", "") == "wakeframe.__main__"
             )
             if not internal and not module.startswith("asyncio."):
-                return _location(frame)
+                return location(frame)
             frame = frame.f_back
         return "unknown"
     finally:
@@ -86,7 +121,12 @@ def _label(callback):
 
 
 class Wakeframe:
-    """Single-use context manager. Enter on the event loop thread."""
+    """Single-use context manager. Enter on the event loop thread.
+
+    If another tool replaces a Handle hook, the replacement stays installed.
+    Wakeframe warns on exit. If warnings are treated as errors during an
+    application failure or cancellation, the warning becomes an exception note.
+    """
 
     def __init__(
         self,
@@ -97,6 +137,7 @@ class Wakeframe:
         loop=None,
         probes_only=False,
         sample_ms=None,
+        source_root=None,
     ):
         if type(capacity) is not int or not 1 <= capacity <= sys.maxsize:
             raise ValueError("capacity must be a positive integer")
@@ -117,6 +158,7 @@ class Wakeframe:
             self._n_samples = 0
             self._sampling_failed = False
         self.probes_only = probes_only
+        self.source_root = source_root
         self.capacity = capacity
         self.interval = interval_ms / 1000
         self.name = name
@@ -151,10 +193,10 @@ class Wakeframe:
                 return previous
             coro = owner.get_coro()
             code = getattr(coro, "cr_code", None)
-            origin = (_site(), code.co_name[:120] if code else "task")
+            origin = (_site(self._location), code.co_name[:120] if code else "task")
             _store(self._tasks, owner, origin, self.capacity)
             return origin
-        return _site(), _label(callback)
+        return _site(self._location), _label(callback)
 
     def __enter__(self):
         if self._stack is not None:
@@ -187,6 +229,9 @@ class Wakeframe:
                     "Only one Wakeframe capture can be active per process"
                 )
             stack.callback(_exclusive.release)
+            if not self.probes_only or self.sample_ms is not None:
+                self._location = _locations(self.source_root, self.capacity)
+                stack.callback(delattr, self, "_location")
             if not self.probes_only:
                 self._trace_callbacks(stack)
             if self.sample_ms is not None:
@@ -208,49 +253,89 @@ class Wakeframe:
         return self
 
     def _trace_callbacks(self, stack):
-        loop = self.loop
+        capture = self
         thread_id = threading.get_ident()
         handle_type = getattr(asyncio, "Handle", None)
-        init = vars(handle_type).get("__init__") if handle_type else None
-        run = getattr(handle_type, "_run", None)
+        methods = vars(handle_type) if isinstance(handle_type, type) else {}
+        init = methods.get("__init__")
+        run = methods.get("_run")
+
+        def standard(method, name):
+            # functools.wraps copies function attributes, but not the code object.
+            return (
+                type(method) is types.FunctionType
+                and method.__module__ == "asyncio.events"
+                and method.__code__.co_qualname == f"Handle.{name}"
+            )
+
         if (
-            not callable(init)
-            or not callable(run)
+            handle_type is not asyncio.events.Handle
+            or not standard(init, "__init__")
+            or not standard(run, "_run")
             or not hasattr(handle_type, "_loop")
             or not callable(getattr(sys, "_getframe", None))
         ):
             raise RuntimeError(
-                "Missing CPython Handle tracing hooks. Use probes_only=True "
+                "Missing or modified CPython Handle tracing hooks. Use probes_only=True "
                 "(--probes-only) for timing only."
             )
 
-        def observe(handle, callback, args, loop, *a, **kw):
-            init(handle, callback, args, loop, *a, **kw)
-            if loop is self.loop and threading.get_ident() == thread_id:
+        def observe(self, callback, args, loop, *a, **kw):
+            init(self, callback, args, loop, *a, **kw)
+            active = capture
+            if (
+                active is not None
+                and loop is active.loop
+                and threading.get_ident() == thread_id
+            ):
                 try:
-                    origin = self._origin(callback)
-                    _store(self._handles, handle, origin, self.capacity)
+                    origin = active._origin(callback)
+                    _store(active._handles, self, origin, active.capacity)
                 except Exception:
                     # Opaque callable metadata must never prevent registration.
                     pass
 
-        def execute(handle):
-            if handle._loop is not loop or threading.get_ident() != thread_id:
-                return run(handle)
-            origin = _lookup(self._handles, handle)
+        def execute(self):
+            active = capture
+            if (
+                active is None
+                or self._loop is not active.loop
+                or threading.get_ident() != thread_id
+            ):
+                return run(self)
+            loop = active.loop
+            origin = _lookup(active._handles, self)
             start = loop.time()
             try:
-                return run(handle)
+                return run(self)
             finally:
-                end = loop.time()
-                if not self._finished:
-                    self._events.append((start, end, origin))
-                    self._n_events += 1
+                if capture is not None:
+                    capture._events.append((start, loop.time(), origin))
+                    capture._n_events += 1
 
+        def restore(exc_type, failure, traceback):
+            # Another tool may still delegate to a saved copy of either wrapper.
+            nonlocal capture
+            capture = None
+            changed = []
+            for name, hook, original in (
+                ("__init__", observe, init),
+                ("_run", execute, run),
+            ):
+                if methods.get(name) is hook:
+                    setattr(handle_type, name, original)
+                else:
+                    changed.append(name)
+            if changed:
+                _warn_hook_change(
+                    f"asyncio.Handle {', '.join(changed)} changed during capture. "
+                    "Callback attribution may be incomplete.",
+                    failure,
+                )
+
+        stack.push(restore)
         handle_type.__init__ = observe
-        stack.callback(setattr, handle_type, "__init__", init)
         handle_type._run = execute
-        stack.callback(setattr, handle_type, "_run", run)
 
     def _sample(self, thread_id, stop):
         try:
@@ -258,7 +343,7 @@ class Wakeframe:
                 # Standard CPython loops use the same monotonic clock on both threads.
                 now = self.loop.time()
                 if now >= self._deadline:
-                    lines = _snapshot(thread_id)
+                    lines = _snapshot(thread_id, self._location)
                     if lines:
                         self._samples.append((now, lines))
                         self._n_samples += 1
@@ -296,10 +381,12 @@ class Wakeframe:
             self._pending.cancel()
             self._end = self.loop.time()
         finally:
-            self._stack.close()
-            self._handles.clear()
-            self._tasks.clear()
-            self._finished = True
+            try:
+                self._stack.__exit__(*exc)
+            finally:
+                self._handles.clear()
+                self._tasks.clear()
+                self._finished = True
 
     def report(self):
         """Return JSON-compatible data. The interval sweep is linear in retained data."""
