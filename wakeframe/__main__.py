@@ -52,6 +52,12 @@ def main(argv=None):
         sub.add_argument("--html", type=Path, default=Path("wakeframe.html"))
         sub.add_argument("--json", type=Path)
         sub.add_argument("--interval-ms", type=float, default=10)
+        sub.add_argument(
+            "--sample-ms",
+            type=float,
+            metavar="N",
+            help="sample the loop thread stack every N ms during delays (N >= 1)",
+        )
         sub.add_argument("--capacity", type=int, default=50_000)
         sub.add_argument(
             "--probes-only",
@@ -66,6 +72,7 @@ def main(argv=None):
         interval_ms=args.interval_ms,
         capacity=args.capacity,
         probes_only=args.probes_only,
+        sample_ms=args.sample_ms,
     )
     try:
         Wakeframe(**options)

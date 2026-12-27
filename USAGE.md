@@ -35,6 +35,30 @@ asyncio.run(main())
 
 Enter on the event loop thread and exit before reading the report. Each context is single-use. For a manually driven loop, wrap `loop.run_until_complete(...)` with `Wakeframe(loop=loop)`. Developer tools that also modify asyncio handles may conflict. Avoid overlapping captures, including a CLI run of a script containing its own capture.
 
+## Inspect the running code
+
+Use `python -m wakeframe run --sample-ms 5 --json sampled.json service.py`
+or `Wakeframe(sample_ms=5)`. Sampling is off by default. The interval must be
+at least 1 ms. It works with `--probes-only` too. Select a spike and read
+**Sampled loop stacks** beneath scheduling sites. For example,
+`gzip.py:629 ← service.py:12` points to the compression call on line 12,
+even if a task was scheduled elsewhere. Whole run combines all completed waits.
+
+One helper thread checks the deadline, then uses `sys._current_frames()` only
+when a probe is due. The API briefly returns all threads. Wakeframe walks only
+the captured loop thread, stopping at asyncio internals or 16 Python frames.
+It records basenames and line numbers only. Version 1 runs with sampling add
+`sample_ms`, `sampling_failed` and `dropped_samples` (evictions from a separate
+capacity-sized ring). Each probe adds `samples` with `at_ms` and an innermost-first
+`stack`. Samples outside completed waits are omitted. A sampling error stops
+the sampler and leaves the timing report available.
+
+Counts are statistical. Short work can be missed, native calls may appear
+as a blocked Python caller, and GIL contention can delay or prevent snapshots.
+A frequent stack suggests where to investigate, without measuring CPU time
+or proving cause. Smaller intervals and more process threads increase overhead.
+Sampling requires a GIL-enabled interpreter.
+
 ## What the numbers mean
 
 JSON version 1 contains `version` and an array of `runs`. Each run includes `name`, `duration_ms`, `interval_ms`, `callbacks` (observed executions including probes), `dropped_callbacks`, `dropped_probes` and `probes`. Times are milliseconds relative to the run's monotonic start.

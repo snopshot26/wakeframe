@@ -27,6 +27,8 @@ python -m wakeframe run --html run.html --json run.json your_script.py
 
 Open `run.html` directly, or import multiple JSON files in the viewer to compare captures locally. Use `python -m pip install .` to install the `wakeframe` command. The target runs normally in your process. Only run trusted code. Reports include file basenames and callback names.
 
+If the scheduling site only shows where a task started, add [`--sample-ms 5`](USAGE.md#inspect-the-running-code) before the script to inspect the loop thread’s Python stack during delays. Sampling is optional and can miss short calls.
+
 ## Why two clocks matter
 
 A probe has a scheduled deadline, an instant when its timer fires, and an instant when the continuation queued by that timer runs. A timer can be on time while its continuation sits behind a burst of work. Wakeframe measures both intervals, clips callback spans to each wait and leaves uncovered time visible.
@@ -40,3 +42,14 @@ Full tracing changes scheduling. Compare a normal run with `--probes-only` and f
 In one [six-round stress test](examples/observer.csv) with bursts of empty callbacks, the median across rounds of the independent timer’s p99 lateness was 1.21 ms uninstrumented, 1.23 ms with probes and 6.12 ms with full tracing. This workload makes recorder overhead especially visible. [Run the experiment](USAGE.md#measure-the-observer-effect) on your own machine.
 
 Only one capture can be active per process. The recorder temporarily wraps private CPython asyncio internals. Third-party event loops and eager task execution are outside its coverage. See [limits and eviction behaviour](USAGE.md#coverage-and-overhead).
+
+## Find a blocking call inside a task
+
+Try [this compression workload](examples/pack.py) with any local CSV that fits comfortably in memory. Each run reads the file, compresses it and verifies the round trip without writing the contents to disk. Use a large enough file to keep compression busy for several sample periods.
+
+```sh
+python -m wakeframe run --sample-ms 5 --html inline.html --json inline.json examples/pack.py measurements.csv inline
+python -m wakeframe run --sample-ms 5 --html thread.html --json thread.json examples/pack.py measurements.csv thread
+```
+
+Open either HTML report and import both JSON files together. In the inline run, inspect the longest delay. The scheduling site points to the [entry point](examples/pack.py#L21). Stack samples can also include the [compression call](examples/pack.py#L12). In the second run that call moves to a worker thread. The sampler only follows the event-loop thread, so the absence of that line does not measure how much CPU the worker used.

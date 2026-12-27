@@ -30,4 +30,16 @@ const probe = first.probes.find(item => item.spans.length);
 for (const bad of [{...probe, spans: [...probe.spans, ...probe.spans]}, {...probe, lag_ms: 10000}]) {
   assert.throws(() => api.parse(JSON.stringify({version:1,runs:[{...first,probes:[bad]}]})));
 }
+assert(get("stacks").hidden);
+const sample={at_ms:probe.deadline_ms,stack:["gzip.py:629","pack.py:12"]};
+const sampled=hit=>JSON.stringify({version:1,runs:[{...first,sample_ms:5,dropped_samples:0,sampling_failed:false,probes:[{...probe,samples:[hit]}]}]});
+const hits=[];
+get("hits").append=el=>hits.push(el.textContent);
+api.show(api.parse(sampled(sample)));
+assert(!get("stacks").hidden);
+assert.deepEqual(hits,["1 × gzip.py:629 ← pack.py:12"]);
+assert.throws(()=>api.parse(sampled({...sample,at_ms:probe.resumed_ms+1})));
+assert.throws(()=>api.parse(sampled({...sample,stack:[42]})));
+api.show([first]);
+assert(get("stacks").hidden);
 console.log("PASS");

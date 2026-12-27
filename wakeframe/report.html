@@ -67,6 +67,8 @@ aside .row{margin:8px 0}
 hr{border:0;border-top:1px solid var(--rule);margin:15px 0}
 aside .actions button{padding:6px 10px}
 #strip{width:100%;display:block;height:42px;margin:17px 0 8px;background:repeating-linear-gradient(135deg,#25313d 0 3px,#1b2631 3px 6px);border-radius:5px}
+#stacks{margin-top:18px;border-top:1px solid var(--rule);padding-top:14px}
+#hits{max-height:240px;overflow:auto;color:var(--mint);margin-top:8px}
 #sites{margin-top:15px;max-height:330px;overflow:auto}
 .site{display:grid;align-items:center;grid-template-columns:2fr 3fr 1fr 1fr 1fr;gap:14px;padding:11px 0;border-top:1px solid var(--rule);overflow-wrap:anywhere}
 .site>*:nth-child(n+3){text-align:right}
@@ -115,6 +117,11 @@ footer{padding:16px 0 26px;border-top:1px solid var(--rule)}
 <canvas id="strip" aria-label="Recorded spans in chronological order. Stripes indicate gaps."></canvas>
 <p id="coverage"></p>
 <div id="sites"></div>
+<div id="stacks" hidden>
+<h2>Sampled loop stacks</h2>
+<p id="sampling"></p>
+<div id="hits" class="mono"></div>
+</div>
 </section>
 </div>
 <details>
@@ -122,6 +129,7 @@ footer{padding:16px 0 26px;border-top:1px solid var(--rule)}
 <p>All times are in milliseconds. Each bar starts at the planned deadline and spans the wait to resumption. Height shows total delay. Timer lag measures late firing. Continuation lag measures the wait from firing to the next ready-queue callback, a proxy for task resumption. Early firing can make this interval longer than the delay shown.</p>
 <p>P50 and P95 use the nearest rank over retained probes. Missed ticks are skipped. The peak is the longest delay. Use + to zoom around a selected probe and Fit to see the full run.</p>
 <p>Scheduling sites show where callbacks were scheduled. Occupancy counts elapsed time overlapping probe waits, including blocking. Overlap alone does not prove cause. Stripes mark gaps in coverage, including unobserved work. Whole run joins the probe waits in order, omitting time between them.</p>
+<p>Optional stack samples show the innermost Python line first, followed by its callers. Counts represent snapshots during probe waits. Short operations and code holding the GIL can be missed. Sampling cannot establish elapsed time or causality.</p>
 <p>Choose one or more Wakeframe version 1 JSON files together to compare runs. Reset restores the embedded capture. Data stays in this page.</p>
 </details>
 </main>
@@ -147,11 +155,23 @@ function parse(raw) {
   for (const r of data.runs) {
     ok(typeof r.name==='string' && times(r,'duration_ms interval_ms') && r.interval_ms>0 && Array.isArray(r.probes));
     for (const k of ['callbacks','dropped_callbacks','dropped_probes']) ok(Number.isSafeInteger(r[k]) && r[k]>=0);
+    if (r.sample_ms !== undefined) {
+      ok(times(r,'sample_ms') && r.sample_ms>=1 && typeof r.sampling_failed==='boolean');
+      ok(Number.isSafeInteger(r.dropped_samples) && r.dropped_samples>=0);
+    }
     let previous = -1;
     for (const p of r.probes) {
       ok(times(p,'deadline_ms fired_ms resumed_ms lag_ms timer_lag_ms resume_lag_ms unattributed_ms'));
       ok(p.deadline_ms >= previous && p.resumed_ms >= p.fired_ms && Array.isArray(p.spans));
       previous = p.deadline_ms;
+      if (r.sample_ms !== undefined) {
+        ok(Array.isArray(p.samples));
+        for (const hit of p.samples) {
+          ok(times(hit,'at_ms') && hit.at_ms>=p.deadline_ms && hit.at_ms<=p.resumed_ms);
+          ok(Array.isArray(hit.stack) && hit.stack.length>0 && hit.stack.length<=16);
+          ok(hit.stack.every(line=>typeof line==='string'));
+        }
+      }
       // Timestamps are rounded to six fractional milliseconds.
       const near = (a,b) => Math.abs(a-b) <= 0.00001;
       ok(near(p.lag_ms, Math.max(0,p.resumed_ms-p.deadline_ms)));
@@ -213,6 +233,10 @@ function selectRun(i) {
   whole = false;
   const messages = [];
   if (run.dropped_callbacks || run.dropped_probes) messages.push('Dropped records · '+count(run.dropped_callbacks)+' callbacks, '+count(run.dropped_probes)+' probes.');
+  if (run.sample_ms !== undefined) {
+    if (run.sampling_failed) messages.push('Stack sampling stopped after an error.');
+    if (run.dropped_samples) messages.push('Dropped '+count(run.dropped_samples)+' older stack samples.');
+  }
   if (!current.length) messages.push('No completed probes. Try a longer capture or a shorter interval.');
   $('warn').textContent = messages.join(' ');
   $('analysis').hidden = !current.length;
@@ -325,10 +349,29 @@ function nearest(e) {
   }
   return a===current.length || (a && time-current[a-1].resumed_ms<current[a].deadline_ms-time)?a-1:a;
 }
+function stacks(probes) {
+  $('stacks').hidden=run.sample_ms===undefined;
+  $('hits').replaceChildren();
+  if ($('stacks').hidden) return;
+  const tallies=new Map();
+  let total=0;
+  for (const p of probes) {
+    for (const hit of p.samples) {
+      const label=hit.stack.join(' ← ');
+      tallies.set(label,(tallies.get(label)||0)+1);
+      total++;
+    }
+  }
+  $('sampling').textContent=count(total)+' snapshots · '+ms(run.sample_ms)+' target interval · Innermost line first · Top 20 stacks by count';
+  for (const [stack,n] of Array.from(tallies).sort((a,b)=>b[1]-a[1]).slice(0,20)) {
+    $('hits').append(make('div',count(n)+' × '+stack));
+  }
+}
 function sites() {
   $('single').setAttribute('aria-pressed',!whole);
   $('all').setAttribute('aria-pressed',whole);
   const probes=whole?current:[current[index]];
+  stacks(probes);
   const total=probes.reduce((sum,p)=>sum+p.lag_ms,0);
   const gap=probes.reduce((sum,p)=>sum+p.unattributed_ms,0);
   const [ctx,w,h]=surface('strip');

@@ -13,6 +13,32 @@ from contextlib import ExitStack
 _exclusive = threading.Lock()
 
 
+def _location(frame):
+    name = frame.f_code.co_filename.replace("\\", "/").rsplit("/", 1)[-1]
+    return f"{name[:120]}:{frame.f_lineno}"
+
+
+def _snapshot(thread_id):
+    # Drop the other threads immediately. Keep only strings between ticks.
+    frame = sys._current_frames().get(thread_id)
+    lines = []
+    try:
+        for _ in range(16):
+            if frame is None:
+                break
+            module = frame.f_globals.get("__name__")
+            if module == __name__ or (
+                isinstance(module, str) and module.startswith("asyncio.")
+            ):
+                break
+            if frame.f_lineno is not None:
+                lines.append(_location(frame))
+            frame = frame.f_back
+        return lines
+    finally:
+        del frame
+
+
 def _site():
     # Skip this module and asyncio's own scheduling helpers.
     frame = sys._getframe(2)
@@ -27,8 +53,7 @@ def _site():
                 and getattr(spec, "name", "") == "wakeframe.__main__"
             )
             if not internal and not module.startswith("asyncio."):
-                name = frame.f_code.co_filename.replace("\\", "/").rsplit("/", 1)[-1]
-                return f"{name[:120]}:{frame.f_lineno}"
+                return _location(frame)
             frame = frame.f_back
         return "unknown"
     finally:
@@ -71,11 +96,26 @@ class Wakeframe:
         name="Capture",
         loop=None,
         probes_only=False,
+        sample_ms=None,
     ):
         if type(capacity) is not int or not 1 <= capacity <= sys.maxsize:
             raise ValueError("capacity must be a positive integer")
         if not math.isfinite(interval_ms) or interval_ms < 0.1:
             raise ValueError("interval_ms must be finite and at least 0.1")
+        self.sample_ms = sample_ms
+        if sample_ms is not None:
+            if (
+                type(sample_ms) not in (float, int)
+                or not 1 <= sample_ms < threading.TIMEOUT_MAX * 1000
+            ):
+                raise ValueError(
+                    "sample_ms must be at least 1 and fit a thread timeout"
+                )
+            if not getattr(sys, "_is_gil_enabled", lambda: True)():
+                raise ValueError("Stack sampling requires the CPython GIL")
+            self._samples = deque(maxlen=capacity)
+            self._n_samples = 0
+            self._sampling_failed = False
         self.probes_only = probes_only
         self.capacity = capacity
         self.interval = interval_ms / 1000
@@ -167,12 +207,39 @@ class Wakeframe:
                 stack.callback(setattr, asyncio.Handle, "__init__", init)
                 asyncio.Handle._run = execute
                 stack.callback(setattr, asyncio.Handle, "_run", run)
+            if self.sample_ms is not None:
+                stop = threading.Event()
+                worker = threading.Thread(
+                    target=self._sample,
+                    args=(thread_id, stop),
+                    name="Wakeframe sampler",
+                    daemon=True,
+                )
+                self._deadline = math.inf
+                worker.start()
+                stack.callback(worker.join)
+                stack.callback(stop.set)
             self._start = loop.time()
             self._schedule(self._start + self.interval)
             self._stack = stack.pop_all()
         return self
 
+    def _sample(self, thread_id, stop):
+        try:
+            while not stop.wait(self.sample_ms / 1000):
+                # Standard CPython loops use the same monotonic clock on both threads.
+                now = self.loop.time()
+                if now >= self._deadline:
+                    lines = _snapshot(thread_id)
+                    if lines:
+                        self._samples.append((now, lines))
+                        self._n_samples += 1
+        except Exception:
+            # An audit hook can forbid stack access. Preserve the timing capture.
+            self._sampling_failed = True
+
     def _schedule(self, deadline):
+        self._deadline = deadline
         self._pending = self.loop.call_at(deadline, self._fire, deadline)
 
     def _fire(self, deadline):
@@ -207,6 +274,8 @@ class Wakeframe:
 
         events = iter(self._events)
         event = next(events, None)
+        samples = iter(getattr(self, "_samples", ()))
+        sample = next(samples, None)
         probes = []
         for deadline, fired, resumed in self._probes:
             spans = []
@@ -237,6 +306,14 @@ class Wakeframe:
                     spans=spans,
                 )
             )
+            if self.sample_ms is not None:
+                hits = []
+                while sample and sample[0] < resumed:
+                    when, lines = sample
+                    if when >= deadline:
+                        hits.append(dict(at_ms=ms(when), stack=lines))
+                    sample = next(samples, None)
+                probes[-1]["samples"] = hits
         run = dict(
             name=self.name,
             probes_only=self.probes_only,
@@ -247,4 +324,10 @@ class Wakeframe:
             dropped_probes=self._n_probes - len(self._probes),
             probes=probes,
         )
+        if self.sample_ms is not None:
+            run.update(
+                sample_ms=self.sample_ms,
+                dropped_samples=self._n_samples - len(self._samples),
+                sampling_failed=self._sampling_failed,
+            )
         return {"version": 1, "runs": [run]}
