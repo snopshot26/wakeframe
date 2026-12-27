@@ -318,6 +318,7 @@ class Wakeframe:
             name=self.name,
             probes_only=self.probes_only,
             duration_ms=ms(self._end),
+            next_deadline_ms=ms(self._deadline),
             interval_ms=self.interval * 1000,
             callbacks=self._n_events,
             dropped_callbacks=self._n_events - len(self._events),

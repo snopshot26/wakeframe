@@ -67,7 +67,30 @@ def main(argv=None):
         if command == "run":
             sub.add_argument("script", type=Path)
             sub.add_argument("args", nargs=argparse.REMAINDER)
+    sub = commands.add_parser(
+        "check",
+        help="check per-run lag budgets in saved JSON",
+        description="Choose one or both limits in milliseconds. Each run must meet every limit.",
+        epilog="Exit codes: 0 pass, 1 exceeded, 2 invalid input, 3 unreliable recording.",
+        allow_abbrev=False,
+    )
+    sub.add_argument("capture", type=Path, help="saved version 1 recording (JSON)")
+    sub.add_argument("--max-lag-ms", metavar="N", help="maximum permitted probe lag")
+    sub.add_argument(
+        "--p99-ms", metavar="N", help="nearest-rank p99 limit (100+ probes)"
+    )
+    sub.add_argument(
+        "--baseline", type=Path, help="matching recording for informational deltas"
+    )
+    sub.add_argument(
+        "--json", action="store_true", help="write machine-readable results to stdout"
+    )
     args = parser.parse_args(argv)
+    if args.command == "check":
+        from .check import check
+
+        return check(args)
+
     options = dict(
         interval_ms=args.interval_ms,
         capacity=args.capacity,
@@ -119,4 +142,4 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

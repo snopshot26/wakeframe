@@ -19,6 +19,92 @@ The demo runs two bursts of 100 tasks with a synchronous three-millisecond sleep
 
 The CLI captures calls to `asyncio.run()` and `asyncio.Runner.run()` on the invoking thread. Sequential calls produce separate runs held in memory until exit. Runner shutdown is outside the recording. Use the context manager for manually driven loops, long services, or a narrower window.
 
+## Check a recording in CI
+
+Save a fresh recording for each job. Check it only after the workload succeeds.
+The recorder can also save partial results when a script fails. Use a unique
+output path so a failed capture cannot leave an older result in use.
+
+```sh
+wakeframe run --interval-ms 10 --sample-ms 5 --json current.json workload.py &&
+  wakeframe check current.json --max-lag-ms 50 --p99-ms 10 --json > result.json
+```
+
+Choose one or both limits in milliseconds. Each must be finite and nonnegative.
+Wakeframe compares each run's saved `lag_ms` values independently, before
+formatting them for display. Equality passes. A fast run cannot cancel out a
+slow one. The maximum uses all completed probes. The p99 uses the value at
+one-based rank `ceil(0.99 × count)` in ascending order, without interpolation.
+At 100 probes this is the second largest value. Use a maximum too if even a
+single long stall matters.
+
+The first command below uses a bundled recording and intentionally exits
+with code 1. Storm exceeds 100 ms while Four workers passes. The second
+command compares two recordings you supply.
+
+```sh
+python -m wakeframe check examples/storm.json --max-lag-ms 100
+python -m wakeframe check current.json --max-lag-ms 50 --baseline previous.json
+```
+
+An optional baseline shows **current minus previous** in milliseconds.
+Positive means slower. Only the current run is tested against the limits.
+The recordings must have the same run count, names in order, probe interval,
+tracing mode and sampling interval. Repeated names match by position.
+For older version 1 files without `probes_only`, a nonzero callback count
+indicates tracing. Match workload, capacity, machine and Python build yourself.
+Changes in these can dominate small differences.
+
+| Exit | Status | Interpretation |
+| --- | --- | --- |
+| 0 | `pass` | Every run met all requested limits. |
+| 1 | `exceeded` | At least one current run exceeded a limit. |
+| 2 | `invalid` | Check the arguments, recording format or baseline compatibility. |
+| 3 | `unreliable` | Either recording is empty, lost probes, ends with a probe already overdue by more than a limit, or has fewer than 100 probes in a run when p99 is requested. |
+
+Invalid input takes priority. An unreliable run takes priority over an
+exceeded limit, with any observed breaches still listed for retained probes.
+Increase capacity for dropped probes. Record longer for a short run. Lost
+callbacks, lost stack samples and sampler failures produce warnings because
+they reduce diagnostic coverage while leaving the saved probe times intact.
+
+With `--json`, stdout contains one object with `status`, `limits` and ordered
+`runs`. Each run includes its own `status`, `probes` count, `max_lag_ms`,
+`p99_ms`, `exceeded` metric names, `reasons`, `warnings` and `worst`.
+Unavailable measurements are `null`. With a baseline, `baseline` contains
+reference measurements and `delta` includes only reliable, available pairs.
+Invalid recordings or limits produce `status` and `error`. Command syntax
+errors such as missing option arguments print usage to stderr.
+
+For the first completed wait with peak lag in each run, inspect `worst.deadline_ms`, the
+three busiest scheduling `sites` by combined overlap, and `unattributed_ms`
+for uncovered time. The `hotspot` shows the most frequent full stack during
+that wait, innermost frame first, with its hit count and total samples.
+Without samples it is `null`. Overlap and stack frequency are clues to
+investigate. Neither establishes causation.
+
+Only completed probes contribute to the maximum and p99. Missed ticks are
+skipped. A blocking call just before shutdown can leave the last probe
+unfinished. The check reports the delay already observed at shutdown as
+`unfinished_lag_ms`. If that lower bound exceeds either requested limit,
+the run is unreliable even if all completed probes passed. This precaution
+also applies to a baseline. It does not establish a p99 breach. Current
+recordings save `next_deadline_ms` for this check. Older files use the last
+deadline and probe cadence to estimate it, allowing for skipped ticks and
+rounding. If rounding leaves two possible deadlines, `unfinished_lag_ms`
+shows the smaller delay. Either delay exceeding a limit makes the result
+unreliable. Keep the loop running long enough after the workload to observe
+the final resumption.
+
+The check validates the first deadline, each subsequent tick and the pending
+deadline against the recorded interval and skipped ticks. A gap inconsistent
+with the previous resumption makes the file invalid. When the probe ring
+has dropped earlier probes, the first retained deadline is unknown and the
+run is already unreliable.
+
+A hundred probes is the minimum for reporting p99. The tail may still vary.
+Repeat representative workloads on a quiet machine before setting budgets.
+
 ## Capture a specific operation
 
 ```python
@@ -61,7 +147,7 @@ Sampling requires a GIL-enabled interpreter.
 
 ## What the numbers mean
 
-JSON version 1 contains `version` and an array of `runs`. Each run includes `name`, `duration_ms`, `interval_ms`, `callbacks` (observed executions including probes), `dropped_callbacks`, `dropped_probes` and `probes`. Times are milliseconds relative to the run's monotonic start.
+JSON version 1 contains `version` and an array of `runs`. Each run includes `name`, `duration_ms`, `interval_ms`, `probes_only`, `callbacks` (observed executions including probes), `dropped_callbacks`, `dropped_probes` and `probes`. Times are milliseconds relative to the run's monotonic start.
 
 | Probe field | Meaning |
 | --- | --- |

@@ -42,4 +42,8 @@ assert.throws(()=>api.parse(sampled({...sample,at_ms:probe.resumed_ms+1})));
 assert.throws(()=>api.parse(sampled({...sample,stack:[42]})));
 api.show([first]);
 assert(get("stacks").hidden);
+api.show([{...first,next_deadline_ms:first.duration_ms-123}]);
+assert.match(get("warn").textContent,/unfinished probe was at least 123.00 ms/);
+api.show([first]);
+assert(!get("warn").textContent.includes("unfinished"));
 console.log("PASS");

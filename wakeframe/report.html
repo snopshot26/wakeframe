@@ -93,7 +93,7 @@ footer{padding:16px 0 26px;border-top:1px solid var(--rule)}
 <div class="row title"><h1>Event loop delay</h1><p id="count"></p></div>
 <div class="box" id="table">
 <table aria-label="Run comparison, times in milliseconds">
-<thead><tr><th>Run</th><th class="optional">Duration</th><th class="narrow">Callbacks</th><th>Probes</th><th class="narrow">P50</th><th>P95</th><th>Peak</th><th class="optional" style="width:19%">Relative peak</th></tr></thead>
+<thead><tr><th>Run</th><th class="optional">Duration</th><th class="narrow">Callbacks</th><th>Probes</th><th class="narrow">P50</th><th>P95</th><th class="narrow">P99</th><th>Peak</th><th class="optional" style="width:19%">Relative peak</th></tr></thead>
 <tbody id="runs"></tbody>
 </table>
 </div>
@@ -127,7 +127,7 @@ footer{padding:16px 0 26px;border-top:1px solid var(--rule)}
 <details>
 <summary>How to read this capture</summary>
 <p>All times are in milliseconds. Each bar starts at the planned deadline and spans the wait to resumption. Height shows total delay. Timer lag measures late firing. Continuation lag measures the wait from firing to the next ready-queue callback, a proxy for task resumption. Early firing can make this interval longer than the delay shown.</p>
-<p>P50 and P95 use the nearest rank over retained probes. Missed ticks are skipped. The peak is the longest delay. Use + to zoom around a selected probe and Fit to see the full run.</p>
+<p>P50, P95 and P99 use the nearest rank over retained probes. P99 needs at least 100 completed probes. A single long pause may affect only the peak. Missed ticks are skipped. The peak is the longest delay. Use + to zoom around a selected probe and Fit to see the full run.</p>
 <p>Scheduling sites show where callbacks were scheduled. Occupancy counts elapsed time overlapping probe waits, including blocking. Overlap alone does not prove cause. Stripes mark gaps in coverage, including unobserved work. Whole run joins the probe waits in order, omitting time between them.</p>
 <p>Optional stack samples show the innermost Python line first, followed by its callers. Counts represent snapshots during probe waits. Short operations and code holding the GIL can be missed. Sampling cannot establish elapsed time or causality.</p>
 <p>Choose one or more Wakeframe version 1 JSON files together to compare runs. Reset restores the embedded capture. Data stays in this page.</p>
@@ -155,6 +155,7 @@ function parse(raw) {
   for (const r of data.runs) {
     ok(typeof r.name==='string' && times(r,'duration_ms interval_ms') && r.interval_ms>0 && Array.isArray(r.probes));
     for (const k of ['callbacks','dropped_callbacks','dropped_probes']) ok(Number.isSafeInteger(r[k]) && r[k]>=0);
+    if (r.next_deadline_ms !== undefined) ok(times(r,'next_deadline_ms'));
     if (r.sample_ms !== undefined) {
       ok(times(r,'sample_ms') && r.sample_ms>=1 && typeof r.sampling_failed==='boolean');
       ok(Number.isSafeInteger(r.dropped_samples) && r.dropped_samples>=0);
@@ -215,7 +216,9 @@ function show(input) {
     const cell = make('td','','optional');
     cell.append(meter);
     row.append(title, make('td',fmt(r.duration_ms),'optional'),make('td',count(r.callbacks),'narrow'),
-      make('td',count(values.length)),make('td',q(.5),'narrow'),make('td',q(.95)),make('td',fmt(peak),'peak'),cell);
+      make('td',count(values.length)),make('td',q(.5),'narrow'),make('td',q(.95)),
+      make('td',values.length>=100?fmt(values[values.length-Math.floor(values.length/100)-1]):'—','narrow'),
+      make('td',fmt(peak),'peak'),cell);
     row.onclick = () => selectRun(i);
     rows.push({row,btn,fill,peak});
     $('runs').append(row);
@@ -236,6 +239,10 @@ function selectRun(i) {
   if (run.sample_ms !== undefined) {
     if (run.sampling_failed) messages.push('Stack sampling stopped after an error.');
     if (run.dropped_samples) messages.push('Dropped '+count(run.dropped_samples)+' older stack samples.');
+  }
+  if (Number.isFinite(run.next_deadline_ms) && run.duration_ms > run.next_deadline_ms) {
+    const late = run.duration_ms - run.next_deadline_ms;
+    messages.push('An unfinished probe was at least '+ms(late)+' late at shutdown. Completed-probe statistics exclude that wait.');
   }
   if (!current.length) messages.push('No completed probes. Try a longer capture or a shorter interval.');
   $('warn').textContent = messages.join(' ');

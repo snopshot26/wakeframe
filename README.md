@@ -4,7 +4,7 @@
 
 Wakeframe records the tasks and callbacks that ran while an event-loop probe was waiting. Open a spike to see how much time each scheduling site occupied, including work from tasks the waiting coroutine never called.
 
-[**Inspect a recorded slowdown**](https://snopshot26.github.io/wakeframe/) · [Capture your script](USAGE.md#try-it-locally) · [Python API](USAGE.md#capture-a-specific-operation)
+[**Inspect a recorded slowdown**](https://snopshot26.github.io/wakeframe/) · [Capture your script](USAGE.md#try-it-locally) · [CI checks](USAGE.md#check-a-recording-in-ci) · [Python API](USAGE.md#capture-a-specific-operation)
 
 [![Two runs of the same work. One long queue delays a probe by 328 ms, four workers by 38 ms.](assets/queue.gif)](https://snopshot26.github.io/wakeframe/)
 
@@ -15,6 +15,28 @@ Wakeframe records the tasks and callbacks that ran while an event-loop probe was
 3. Switch to **Four workers**. The same number of jobs share four workers that yield between jobs. See how the largest delay and the list of neighbours change.
 
 The demo makes two bursts of 100 jobs, each with a blocking 3 ms sleep. In [this recording](examples/storm.json), peak probe delay fell from **328.06 ms to 37.86 ms**. Both runs are instrumented. The example illustrates queue depth, and your timings will vary.
+
+## When p99 misses the freeze
+
+A single slow operation can fall outside the 99th percentile. In [this SQLite workload](examples/rollup.py), the event loop runs a sales report over one million generated rows. Both runs check the same total of 4,999,500,000 cents across 127 stores. The second moves the database work to a thread.
+
+| One local run | Completed probes | p99 | Longest wait | 100 ms peak budget |
+| --- | ---: | ---: | ---: | --- |
+| Inline query | 121 | 2.17 ms | **333.42 ms** | Exceeded |
+| Worker thread | 149 | 2.08 ms | **2.15 ms** | Passed |
+
+On the longest inline wait, the recorder traced scheduling to [line 52](examples/rollup.py#L52). The most frequent sampled stack contained [the SQL call](examples/rollup.py#L25) in 40 of 65 snapshots. Timing depends on the machine. The measurements describe event-loop responsiveness. To measure query speed, time the database call separately.
+
+Run from this checkout. The first check deliberately tests the slower version against the same budget. The second also prints changes relative to that recording.
+
+```sh
+python -m wakeframe run --sample-ms 5 --json inline.json --html inline.html examples/rollup.py inline
+python -m wakeframe run --sample-ms 5 --json thread.json --html thread.html examples/rollup.py thread
+python -m wakeframe check inline.json --max-lag-ms 100 --p99-ms 50
+python -m wakeframe check thread.json --max-lag-ms 100 --p99-ms 50 --baseline inline.json
+```
+
+[Use the checker in CI](USAGE.md#check-a-recording-in-ci). Each run must pass independently. If a pending probe already exceeds a limit when recording ends, the check flags incomplete evidence. It never assigns a made-up finish time.
 
 ## Record a program
 
