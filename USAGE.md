@@ -19,6 +19,50 @@ The demo runs two bursts of 100 tasks with a synchronous three-millisecond sleep
 
 The CLI captures calls to `asyncio.run()` and `asyncio.Runner.run()` on the invoking thread. Sequential calls produce separate runs held in memory until exit. Runner shutdown is outside the recording. Use the context manager for manually driven loops, long services, or a narrower window.
 
+## Open a recording in Perfetto
+
+Convert a saved version 1 recording offline. The first command uses the
+bundled two-run example. The second uses your own capture.
+
+```sh
+python -m wakeframe export examples/storm.json --trace storm.trace.json
+wakeframe export capture.json --trace trace.json
+```
+
+Choose **Open trace file** in [Perfetto](https://ui.perfetto.dev/) and
+select the exported file. Expand **Run 1** and zoom into a long **Delayed
+wait**. Click a callback beneath that interval and inspect `site` in the
+event arguments to find its scheduling line. Use the `probe` number to
+match events within one run.
+
+Each run has its own labelled process starting at zero. Process and thread
+IDs group observations for display. The alignment of two runs says nothing
+about concurrency or wall-clock time. The file uses Chrome trace event JSON
+with timestamps and durations in microseconds, including fractional values.
+Arguments ending in `_ms` keep the recording's milliseconds.
+
+| Track | How to read it |
+| --- | --- |
+| Recording | Select the start marker for retained probe count, tracing mode, drop counts and any sampling failure. Select the end marker for pending delay at shutdown. |
+| Delayed waits | Positive lag from the planned deadline to the observed continuation. Inspect `unattributed_ms` for time without an observed callback. |
+| Timer firings | One instant per completed probe, including early firings. Inspect `timer_lag_ms` and `resume_lag_ms` separately. An early timer can fire before the wait begins. |
+| Callback overlaps | Only the portion of each observed callback inside a completed wait. A scheduling site can differ from the code that ran. |
+| Stack samples | One instant per saved sample, labelled by its innermost frame. The `stack` argument lists callers outward. |
+
+Empty tracks may be hidden. Gaps can reflect missed work, disabled tracing
+or dropped records. Callback overlap and sampled stacks cannot establish
+cause or CPU time. An unfinished probe produces no wait slice. At the end
+marker, `unfinished_lag_ms` and `possible_lag_ms` give the lower and upper
+estimates of delay already observed at shutdown. Older recordings lack the
+next deadline, so the exporter estimates it from the probe cadence.
+
+Export validates the recording with the same reader as `check`. Exit code 0
+means the file was written, even for runs with losses or no completed probes.
+A recording with no runs, invalid input, or an output error exits with 2.
+Use a distinct output path. An existing trace is replaced only after a
+successful conversion. Review names, scheduling sites and sampled frames
+before sharing the file.
+
 ## Check a recording in CI
 
 Save a fresh recording for each job. Check it only after the workload succeeds.

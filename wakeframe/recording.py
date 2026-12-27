@@ -1,7 +1,8 @@
-"""Read and validate saved version 1 recordings before using them in CI."""
+"""Read and validate saved version 1 recordings for offline analysis."""
 
 import json
 import math
+from decimal import Decimal
 
 
 def _require(ok, reason):
@@ -192,3 +193,21 @@ def read_runs(path):
         return data["runs"]
     except (ValueError, OSError, RecursionError) as error:
         raise ValueError(f"{str(path)!a}: {error}") from error
+
+
+def difference(current, previous):
+    # Compare the saved millisecond decimals, including at exact budget boundaries.
+    return float(Decimal(str(current)) - Decimal(str(previous)))
+
+
+def unfinished_lag(run):
+    if "next_deadline_ms" in run:
+        early = late = run["next_deadline_ms"]
+    else:
+        previous = run["probes"][-1] if run["probes"] else None
+        early, late = next_deadlines(run["interval_ms"], previous)
+
+    def lag(deadline):
+        return max(0, round(difference(run["duration_ms"], deadline), 6))
+
+    return lag(late), lag(early)

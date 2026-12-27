@@ -16,9 +16,26 @@ Wakeframe records the tasks and callbacks that ran while an event-loop probe was
 
 The demo makes two bursts of 100 jobs, each with a blocking 3 ms sleep. In [this recording](examples/storm.json), peak probe delay fell from **328.06 ms to 37.86 ms**. Both runs are instrumented. The example illustrates queue depth, and your timings will vary.
 
+## Inspect the same freeze in Perfetto
+
+Export the [recording](examples/storm.json) from the repository root. Open the result in [Perfetto](https://ui.perfetto.dev/) and zoom in on the longest **Delayed wait** in Storm. Compare the timer firing with the callback spans below the wait.
+
+```sh
+python -m wakeframe export examples/storm.json --trace storm.trace.json
+```
+
+Run [this SQL query](examples/summary.sql) in Perfetto to reproduce the table. Each recording starts at its own zero. The totals sum delayed probe time and say nothing about CPU usage.
+
+| Recording | Delayed waits | Peak | Total delayed time |
+| --- | ---: | ---: | ---: |
+| Storm | 62 | 328.06 ms | 722.35 ms |
+| Four workers | 78 | 37.86 ms | 619.09 ms |
+
+The export runs offline. Review file names, callback names and sampled stacks before sharing a trace. [Tracks and coverage](USAGE.md#open-a-recording-in-perfetto)
+
 ## Stop a slowdown before it ships
 
-[Download the wheel](https://github.com/snopshot26/wakeframe/releases/latest) for CPython 3.11–3.14. Install it with `python -m pip install ./wakeframe-0.3.0-py3-none-any.whl`. Record the same workload on the reference revision and on the candidate. Use the same script name, loop, interpreter and capture settings.
+[Download the wheel](https://github.com/snopshot26/wakeframe/releases/latest) for CPython 3.11–3.14. Install it with `python -m pip install ./wakeframe-0.4.0-py3-none-any.whl`. Record the same workload on the reference revision and on the candidate. Use the same script name, loop, interpreter and capture settings.
 
 ```sh
 # Reference revision

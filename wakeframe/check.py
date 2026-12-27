@@ -6,7 +6,7 @@ import sys
 from collections import Counter
 from decimal import Decimal, InvalidOperation
 
-from .recording import next_deadlines, read_runs
+from .recording import difference, read_runs, unfinished_lag
 
 EXIT_CODES = {"pass": 0, "exceeded": 1, "invalid": 2, "unreliable": 3}
 METRICS = {"max_lag_ms": "max", "p99_ms": "p99"}
@@ -40,11 +40,6 @@ def _limits(args):
             "specify --max-lag-ms, --p99-ms, --max-increase-ms or --p99-increase-ms"
         )
     return limits
-
-
-def _difference(current, previous):
-    # Compare the saved millisecond decimals, including at exact budget boundaries.
-    return float(Decimal(str(current)) - Decimal(str(previous)))
 
 
 def _regression_delta(current, previous):
@@ -86,7 +81,7 @@ def _worst_change(worst, previous, sites, old_sites):
     # Subtract before ranking so a new, smaller site can outrank a busy stable one.
     increases = sites - old_sites
     return dict(
-        unattributed_ms=_difference(
+        unattributed_ms=difference(
             worst["unattributed_ms"], previous["unattributed_ms"]
         ),
         sites=[
@@ -101,19 +96,6 @@ def _worst_change(worst, previous, sites, old_sites):
     )
 
 
-def _unfinished_lag(run):
-    if "next_deadline_ms" in run:
-        early = late = run["next_deadline_ms"]
-    else:
-        previous = run["probes"][-1] if run["probes"] else None
-        early, late = next_deadlines(run["interval_ms"], previous)
-
-    def lag(deadline):
-        return max(0, round(_difference(run["duration_ms"], deadline), 6))
-
-    return lag(late), lag(early)
-
-
 def _measure(run, limits, baseline=None):
     lags = sorted(p["lag_ms"] for p in run["probes"])
     n = len(lags)
@@ -124,7 +106,7 @@ def _measure(run, limits, baseline=None):
         reasons.append("no completed probes")
     elif n < 100 and ("p99_ms" in limits or "p99_increase_ms" in limits):
         reasons.append("p99 requires at least 100 completed probes")
-    unfinished, possible = _unfinished_lag(run)
+    unfinished, possible = unfinished_lag(run)
     metrics = {
         "max_lag_ms": lags[-1] if n else None,
         # ceil(.99*n) == n - floor(n/100), without floating-point error.

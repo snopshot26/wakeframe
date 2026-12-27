@@ -68,6 +68,14 @@ def main(argv=None):
             sub.add_argument("script", type=Path)
             sub.add_argument("args", nargs=argparse.REMAINDER)
     sub = commands.add_parser(
+        "export",
+        help="convert a saved recording to Chrome trace JSON for Perfetto",
+        description="Export retained observations on a separate relative timeline per run.",
+        allow_abbrev=False,
+    )
+    sub.add_argument("capture", type=Path, help="saved version 1 recording (JSON)")
+    sub.add_argument("--trace", type=Path, required=True, help="trace JSON output file")
+    sub = commands.add_parser(
         "check",
         help="check per-run lag budgets in saved JSON",
         description="Choose one or more limits in milliseconds. Each run must meet every limit.",
@@ -104,6 +112,10 @@ def main(argv=None):
                 tokens[i - 1 : i + 1] = [tokens[i - 1] + "=" + tokens[i]]
         return check(parser.parse_args(tokens))
     args = parser.parse_args(tokens)
+    if args.command == "export":
+        from .trace import export
+
+        return export(args.capture, args.trace)
 
     options = dict(
         interval_ms=args.interval_ms,
