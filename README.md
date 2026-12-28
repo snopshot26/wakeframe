@@ -4,13 +4,13 @@
 
 Wakeframe shows which callbacks ran while an event-loop probe was waiting and where they were scheduled. In this local HTTP experiment, a single line queued 32 jobs ahead of a ready handler. With profiling off, submitting two at a time cut client p95 by **39.62%** and raised server CPU time by **28.12%** (median paired changes).
 
-[Try your script](#record-a-program) · [CI checks](USAGE.md#check-a-recording-in-ci) · [Python API](USAGE.md#capture-a-specific-operation) · [Open the Storm demo](https://snopshot26.github.io/wakeframe/)
+[What changed in v0.8.0](CHANGELOG.md) · [Try your script](#record-a-program) · [CI checks](USAGE.md#check-a-recording-in-ci) · [Python API](USAGE.md#capture-a-specific-operation) · [Open the Storm demo](https://snopshot26.github.io/wakeframe/)
 
 ## Find the line in a saved HTTP request
 
 This is a controlled replay with a real [aiohttp handler](benchmarks/service/README.md), artificial traffic and deliberate blocking waits. The [lab recordings](benchmarks/service/results/README.md) contain no customer data.
 
-From the **development checkout** root, use CPython 3.12 and a POSIX shell. No installation, server or network access is needed. The [benchmark files](benchmarks/service/) ship with the source. To use a wheel built from this checkout, copy `benchmarks/service/` into a fresh directory under the same relative path and run there.
+From the **v0.8.0 source** root, use CPython 3.12 and a POSIX shell. No installation, server or network access is needed. The [benchmark files](benchmarks/service/) ship with the source. To use the matching wheel, copy `benchmarks/service/` into a fresh directory under the same relative path and run there.
 
 Choose fresh output paths. The first command verifies and unpacks the recordings. The second builds a standalone report for the case called `dune`.
 
@@ -117,7 +117,7 @@ The export runs offline. Review file names, callback names and sampled stacks be
 
 ## Stop a slowdown before it ships
 
-For the [v0.7.0 release](https://github.com/snopshot26/wakeframe/releases/tag/v0.7.0), download its wheel and install it with `python -m pip install ./wakeframe-0.7.0-py3-none-any.whl`. Record the same workload on the reference revision and on the candidate. Use the same script name, loop, interpreter and capture settings.
+Follow the [v0.8.0 installation guide](CHANGELOG.md) and activate the environment with `. .wf080/bin/activate`. Record the same workload on the reference revision and on the candidate. Use the same script name, loop, interpreter and capture settings.
 
 ```sh
 # Reference revision
@@ -159,7 +159,7 @@ python -m wakeframe check thread.json --max-lag-ms 100 --p99-ms 50 --baseline in
 
 The same 46,323 callbacks produced the same pickup counts. Enqueuing them all at once gave a median peak delay of **589.38 ms**. Yielding every 64 callbacks brought it to **3.83 ms** in this replay. The producer controls that difference. Full tracing has a separate cost, measured against both probes and an uninstrumented loop.
 
-The viewer now rescales the visible time window and preserves spikes when multiple probes share a pixel. Use the arrow controls to inspect individual probes on small screens. Run from this checkout for the updated viewer and capture code.
+The viewer now rescales the visible time window and preserves spikes when multiple probes share a pixel. Use the arrow controls to inspect individual probes on small screens.
 
 ## Why two clocks matter
 

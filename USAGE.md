@@ -4,12 +4,24 @@ Find which scheduled callbacks occupied a delayed asyncio probe's wait. Trace ca
 
 ## Try it locally
 
-Run from the project root. Installation is optional.
+Use an installed wheel or run from the source checkout root. This demo works offline in either case.
 
 ```sh
 python -m wakeframe demo --html comparison.html --json comparison.json
+```
+
+Open `comparison.html` and select **Peak**. Keep `comparison.json` for the CLI or viewer. The wheel includes the demo code. The tests, fixed recordings under `examples/` and HTTP benchmark files are in the source checkout.
+
+To test and install from source in a fresh environment, run
+
+```sh
 python -m unittest discover -v
 python -m pip install .
+```
+
+To profile your own script, replace `service.py` and its arguments in this command.
+
+```sh
 wakeframe run --interval-ms 10 --capacity 50000 --json capture.json service.py --port 8000
 ```
 
@@ -33,7 +45,7 @@ The browser needs extra memory to decode and validate the data. A smaller
 file can still exhaust memory, especially with many runs, callbacks or
 samples. This limit applies to the file picker only. An HTML report already
 contains its recording, which the browser loads when you open the page.
-See the [long recording checks](benchmarks/long-report/README.md).
+See the [long recording checks](https://github.com/snopshot26/wakeframe/blob/3bf902bdaab3f30407f1ec0808d22599606eb157/benchmarks/long-report/README.md).
 
 A **Partial** row still shows the retained measurements. Select it to see
 what is missing. Dropped records, failed sampling, an overdue probe at
@@ -53,7 +65,7 @@ button and press Enter or Space to use it from the keyboard.
    particular request became ready. Callback overlap before and after
    firing counts only time from the deadline to resumption.
 2. Under **Scheduling sites**, choose **Selected probe**. Sites are ranked
-   by time inside that wait. In the bundled `examples/storm.json`, select
+   by time inside that wait. In the source checkout's `examples/storm.json`, select
    Storm and inspect `demo.py:14`. It queues many `tiny_job` tasks.
    Expand **Callback fragments in execution order** to distinguish one long
    overlap from a series of short ones. Each fragment is clipped to the
@@ -131,7 +143,9 @@ Run names derive from the pytest node ID and window order. Use stable test paths
 ## Open a recording in Perfetto
 
 Convert a saved version 1 recording offline. The first command uses the
-bundled two-run example. The second uses your own capture.
+source checkout's two-run example. You can also open the exported
+`storm.trace.json` from the release directly in Perfetto. The second
+command uses your own capture.
 
 ```sh
 python -m wakeframe export examples/storm.json --trace storm.trace.json
@@ -208,7 +222,7 @@ one-based rank `ceil(0.99 × count)` in ascending order, without interpolation.
 At 100 probes this is the second largest value. Use a maximum too if even a
 single long stall matters.
 
-The first command below uses a bundled recording and intentionally exits
+The first command below uses a recording from the source checkout and intentionally exits
 with code 1. Storm exceeds 100 ms while Four workers passes. The second
 command caps both changes. The third also enforces an absolute maximum and
 requires p99 to improve by at least 2 ms.
