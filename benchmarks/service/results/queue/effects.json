@@ -1,0 +1,54 @@
+{
+  "off": {
+    "verdict": "met",
+    "p95_reduction_pct": {
+      "median": 39.6176780447085,
+      "minimum": 29.91979293720044,
+      "maximum": 45.570099738953154
+    },
+    "throughput_change_pct": {
+      "median": 1.1570100999999888,
+      "minimum": 0.9977795666666678,
+      "maximum": 1.2023084666666684
+    },
+    "drained_change_pct": {
+      "median": 0.005150396406827795,
+      "minimum": -0.12394894193979988,
+      "maximum": 0.18543466977507528
+    },
+    "cpu_change_pct": {
+      "median": 28.122478821390228,
+      "minimum": 19.65240324325166,
+      "maximum": 34.56675112195584
+    }
+  },
+  "probes-only": {
+    "verdict": "incomplete",
+    "invalid_captures": [
+      "b0fedc70f8f0450cba5aeaa271095e92"
+    ]
+  },
+  "probes-confirm": {
+    "verdict": "met",
+    "p95_reduction_pct": {
+      "median": 39.41997264281026,
+      "minimum": 31.402015365030767,
+      "maximum": 46.36621403860699
+    },
+    "throughput_change_pct": {
+      "median": 1.038423816666667,
+      "minimum": 0.9552593333333359,
+      "maximum": 1.2884875000000129
+    },
+    "drained_change_pct": {
+      "median": -0.11011268782136763,
+      "minimum": -0.32972483609161607,
+      "maximum": 0.19285943291056373
+    },
+    "cpu_change_pct": {
+      "median": 8.209746652725292,
+      "minimum": -27.903397730897417,
+      "maximum": 74.79298144332932
+    }
+  }
+}

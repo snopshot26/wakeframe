@@ -1,6 +1,7 @@
 """Controlled work shared by both HTTP handlers and a separate loopback peer."""
 
 import asyncio
+from collections import deque
 from contextlib import asynccontextmanager
 from hashlib import sha256
 import sys
@@ -98,7 +99,12 @@ async def fetch(port, event):
 
 
 class Work:
-    def __init__(self, scenario, port):
+    def __init__(self, scenario, port, queue_policy="all"):
+        if queue_policy not in ("all", "bounded"):
+            raise ValueError("unknown queue policy")
+        self.queue_policy = queue_policy
+        self.waiting = deque()
+        self.high_water = 0
         self.config = settings(scenario)
         self.port = port
         self.done = []
@@ -112,17 +118,30 @@ class Work:
             self.done.append(job)
         finally:
             self.pending -= 1
+            if self.waiting:
+                self.submit()
             if not self.pending:
                 self.drained.set()
+
+    def submit(self):
+        # pending includes the private FIFO. Only submitted jobs occupy the
+        # event loop's ready queue. The limit applies across all requests.
+        loop = asyncio.get_running_loop()
+        submitted = self.pending - len(self.waiting)
+        while self.waiting and (self.queue_policy == "all" or submitted < 2):
+            loop.call_soon(self.run_job, self.waiting.popleft())
+            submitted += 1
+        self.high_water = max(self.high_water, submitted)
 
     def release(self, event, future):
         if future.cancelled():
             return
-        loop = asyncio.get_running_loop()
-        for job in job_ids(event["id"], self.config):
-            self.pending += 1
+        jobs = job_ids(event["id"], self.config)
+        if jobs:
+            self.waiting.extend(jobs)
+            self.pending += len(jobs)
             self.drained.clear()
-            loop.call_soon(self.run_job, job)
+            self.submit()
         # set_result queues the waiting Task behind any jobs already submitted.
         event["ready_before_ns"] = monotonic_ns()
         future.set_result(None)

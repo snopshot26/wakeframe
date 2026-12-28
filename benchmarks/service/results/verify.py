@@ -23,7 +23,7 @@ def read(path):
 def extract(archive, directory):
     if (
         hashlib.sha256(archive.read_bytes()).hexdigest()
-        != read(HERE / "checksums.json")[archive.name]
+        != read(archive.parent / "checksums.json")[archive.name]
     ):
         raise ValueError(f"{archive.name} changed")
     directory.mkdir()

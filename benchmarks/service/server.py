@@ -16,8 +16,8 @@ from workload import SCENARIOS, Work, dependency, digest, settings
 
 
 class Service:
-    def __init__(self, scenario="idle", port=None):
-        self.work = Work(scenario, port)
+    def __init__(self, scenario="idle", port=None, queue_policy="all"):
+        self.work = Work(scenario, port, queue_policy)
         self.events = []
         self.active = 0
         self.idle = asyncio.Event()
@@ -66,7 +66,7 @@ class Service:
             await runner.cleanup()
 
 
-async def serve(capture_id, example, scenario, mode):
+async def serve(capture_id, example, scenario, mode, queue_policy="all"):
     observation = Observation(mode, example)
 
     def send(**data):
@@ -80,7 +80,7 @@ async def serve(capture_id, example, scenario, mode):
         await service.work.drained.wait()
 
     async with dependency(settings(scenario)) as upstream:
-        service = Service(scenario, upstream)
+        service = Service(scenario, upstream, queue_policy)
         async with service.listen(example) as port:
             send(port=port)
             await boundary("start")
@@ -96,6 +96,8 @@ async def serve(capture_id, example, scenario, mode):
             send(
                 handlers=service.events,
                 work=service.work.config,
+                queue_policy=service.work.queue_policy,
+                submitted_high_water=service.work.high_water,
                 warmup_jobs=warmup_jobs,
                 completed_jobs=jobs,
                 jobs_sha256=digest(jobs),
@@ -109,7 +111,11 @@ if __name__ == "__main__":
     parser.add_argument("--example", type=Path)
     parser.add_argument("--scenario", choices=SCENARIOS, default="idle")
     parser.add_argument("--mode", choices=MODES, default="off")
+    parser.add_argument("--queue-policy", choices=("all", "bounded"), default="all")
     args = parser.parse_args()
     asyncio.run(
-        serve(args.capture_id, args.example, args.scenario, args.mode), debug=False
+        serve(
+            args.capture_id, args.example, args.scenario, args.mode, args.queue_policy
+        ),
+        debug=False,
     )

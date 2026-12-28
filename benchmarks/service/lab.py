@@ -14,7 +14,7 @@ import sys
 import client
 from fixture import DIGEST
 from observation import CAPACITY, DEBUG, INTERVAL_MS, MODES, TRACED, encode
-from workload import SCENARIOS
+from workload import SCENARIOS, job_ids
 
 
 def require(condition, message):
@@ -61,7 +61,7 @@ def host():
 def sequence(plan):
     modes, count = plan["modes"], plan["pairs"]
     require(
-        type(plan["version"]) is int and plan["version"] == 1,
+        type(plan["version"]) is int and plan["version"] in (1, 2),
         "unsupported experiment version",
     )
     require(plan["backend"] in ("aiohttp", "stdlib"), "invalid handler")
@@ -81,6 +81,16 @@ def sequence(plan):
         and all(m in MODES for m in modes),
         "invalid modes",
     )
+    if plan["version"] == 2:
+        require(
+            plan.get("policies") == ["all", "bounded"]
+            and plan["scenario"] == "burst"
+            and len(modes) == 2
+            and modes[0] == modes[1],
+            "queue comparison requires burst and one mode",
+        )
+    else:
+        require("policies" not in plan, "unexpected queue settings")
     for i in range(1, count + 1):
         order = list(enumerate(modes))
         for index, mode in order if i % 2 else reversed(order):
@@ -88,7 +98,14 @@ def sequence(plan):
 
 
 async def collect(
-    root, scenario, modes, pairs=1, example=None, traffic=client.Traffic()
+    root,
+    scenario,
+    modes,
+    pairs=1,
+    example=None,
+    traffic=client.Traffic(),
+    *,
+    compare_queue=False,
 ):
     plan = dict(
         version=1,
@@ -100,13 +117,19 @@ async def collect(
         host=host(),
         collector_sha256=sha256(Path(__file__).read_bytes()).hexdigest(),
     )
+    if compare_queue:
+        require(len(modes) == 1, "choose one mode for the queue comparison")
+        plan.update(version=2, modes=modes * 2, policies=["all", "bounded"])
     order = list(sequence(plan))
     root.mkdir(mode=0o700)
     index = {"plan": save(root / "plan.json", plan), "receipts": {}}
     for _, key, mode in order:
         folder = root / key
         folder.mkdir()
-        report = await client.run(example, traffic, scenario=scenario, mode=mode)
+        policy = "bounded" if compare_queue and key.endswith("-b") else "all"
+        report = await client.run(
+            example, traffic, scenario=scenario, mode=mode, queue_policy=policy
+        )
         trace = report["server"].pop("recording", None)
         if trace is not None:
             save(folder / "trace.json", trace)
@@ -170,6 +193,32 @@ def verify_clocks(report, traffic):
             )
         else:
             require(event["exit_ns"] <= begin["server_ns"], "undrained warmup")
+
+
+def verify_queue(report, previous_end):
+    """Validate the single-host FIFO experiment against its independent clocks."""
+    rows = report["receipts"]
+    require(
+        previous_end is None or rows[0]["scheduled_ns"] >= previous_end,
+        "queue runs overlap or are out of order",
+    )
+    latest = max(row["finish_ns"] for row in rows)
+    if not report["summary"]["complete"]:
+        # A failed arm can lack readiness marks or an entire server reply.
+        return latest
+    server = report["server"]
+    start, stop = report["brackets"]
+    elapsed = server["elapsed_ns"]
+    require(
+        type(elapsed) is int and elapsed >= stop["server_ns"] - start["server_ns"] > 0,
+        "elapsed time excludes part of measurement",
+    )
+    # Jobs were submitted immediately before set_result, in ready timestamp
+    # order. The legacy job digest verifies membership, not FIFO order.
+    events = sorted(server["handlers"], key=lambda event: event["ready_before_ns"])
+    jobs = [job for event in events for job in job_ids(event["id"], server["work"])]
+    require(server["completed_jobs"] == jobs, "jobs did not finish in FIFO order")
+    return max(latest, stop["after_ns"])
 
 
 def verify_trace(path, report, seen):
@@ -253,6 +302,7 @@ def replay(root, pair=None):
     environment = None
     results = []
     complete = True
+    previous_end = None
     for i, key, mode in order:
         folder = root / key
         report = load(folder / "receipt.json", index["receipts"][key])
@@ -274,9 +324,19 @@ def replay(root, pair=None):
             == (DIGEST if plan["backend"] == "aiohttp" else None),
             "run differs from plan",
         )
+        expected_policy = (
+            "bounded" if plan["version"] == 2 and key.endswith("-b") else "all"
+        )
+        require(
+            report.get("queue_policy", "all" if plan["version"] == 1 else None)
+            == expected_policy,
+            "queue differs from plan",
+        )
         summary = client.recompute(report)
         require(encode(summary) == encode(report["summary"]), "summary mismatch")
         verify_clocks(report, traffic)
+        if plan["version"] == 2:
+            previous_end = verify_queue(report, previous_end)
         server = report["server"]
         if server:
             env = server["environment"]
@@ -312,6 +372,8 @@ def replay(root, pair=None):
                     slow_callbacks_ms=server.get("slow_callbacks_ms"),
                     jobs=len(server.get("completed_jobs", [])),
                     jobs_sha256=server.get("jobs_sha256"),
+                    queue_policy=report.get("queue_policy", "all"),
+                    submitted_high_water=server.get("submitted_high_water"),
                 )
             )
     return dict(archive_complete=complete, scenario=plan["scenario"], runs=results)
@@ -325,7 +387,13 @@ def main():
     create.add_argument("--example", type=Path)
     create.add_argument("--scenario", choices=SCENARIOS, default="idle")
     create.add_argument("--mode", choices=MODES, default="off")
-    create.add_argument("--compare-mode", choices=MODES)
+    compare = create.add_mutually_exclusive_group()
+    compare.add_argument("--compare-mode", choices=MODES)
+    compare.add_argument(
+        "--compare-queue",
+        action="store_true",
+        help="pair all-at-once and bounded submission for the burst scenario",
+    )
     create.add_argument(
         "--pairs", type=int, default=1, help="repetitions, paired with --compare-mode"
     )
@@ -337,7 +405,14 @@ def main():
         if args.action == "collect":
             modes = [args.mode] + ([args.compare_mode] if args.compare_mode else [])
             asyncio.run(
-                collect(args.directory, args.scenario, modes, args.pairs, args.example),
+                collect(
+                    args.directory,
+                    args.scenario,
+                    modes,
+                    args.pairs,
+                    args.example,
+                    compare_queue=args.compare_queue,
+                ),
                 debug=False,
             )
         result = replay(args.directory, getattr(args, "pair", None))

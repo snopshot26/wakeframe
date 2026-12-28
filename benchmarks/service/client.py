@@ -234,6 +234,25 @@ def ordered(event, scenario):
     return all(type(t) is int for t in times) and times == sorted(times)
 
 
+def valid_queue(report, server):
+    # Service archives created before the queue experiment have neither field.
+    if "queue_policy" not in report:
+        return "queue_policy" not in server and "submitted_high_water" not in server
+    policy = report["queue_policy"]
+    peak = server.get("submitted_high_water")
+    jobs = server.get("completed_jobs", [])
+    if (
+        policy not in ("all", "bounded")
+        or server.get("queue_policy") != policy
+        or type(peak) is not int
+    ):
+        return False
+    if not jobs:
+        return peak == 0
+    batch = settings(report["scenario"])["jobs"]
+    return peak == min(2, batch) if policy == "bounded" else batch <= peak <= len(jobs)
+
+
 def recompute(report):
     plan = Traffic(**report["traffic"])
     mode, scenario = report["mode"], report["scenario"]
@@ -252,6 +271,7 @@ def recompute(report):
         and server.get("mode") == mode
         and server.get("wakeframe_loaded") is (mode in TRACED)
         and work_ok
+        and valid_queue(report, server)
         and all(ordered(event, scenario) for event in handlers)
         and all(
             row["sha256"] == sha256(f"Hello, {row['id']}".encode()).hexdigest()
@@ -264,10 +284,14 @@ def recompute(report):
     return result
 
 
-async def run(example=None, plan=Traffic(), *, scenario="idle", mode="off"):
+async def run(
+    example=None, plan=Traffic(), *, scenario="idle", mode="off", queue_policy="all"
+):
     capture_id = uuid4().hex
     command = [sys.executable, str(Path(__file__).with_name("server.py")), capture_id]
-    command.extend(["--scenario", scenario, "--mode", mode])
+    command.extend(
+        ["--scenario", scenario, "--mode", mode, "--queue-policy", queue_policy]
+    )
     if example:
         command.extend(["--example", str(example)])
     process = await asyncio.create_subprocess_exec(
@@ -305,6 +329,7 @@ async def run(example=None, plan=Traffic(), *, scenario="idle", mode="off"):
         capture_id=capture_id,
         mode=mode,
         scenario=scenario,
+        queue_policy=queue_policy,
         traffic=asdict(plan),
         backend="aiohttp" if example else "stdlib",
         example_sha256=DIGEST if example else None,
