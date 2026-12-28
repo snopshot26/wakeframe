@@ -1,8 +1,10 @@
 import asyncio
+import contextvars
 import functools
 import gc
 import json
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -138,6 +140,61 @@ asyncio.run(asyncio.sleep(0))
 
 
 class HookTests(unittest.IsolatedAsyncioTestCase):
+    async def test_repeated_function_uses_current_line_name_and_context(self):
+        loop = asyncio.get_running_loop()
+        value = contextvars.ContextVar("value", default="default")
+        context = contextvars.copy_context()
+        context.run(value.set, "explicit")
+        seen = []
+
+        def record():
+            seen.append(value.get())
+
+        with Wakeframe(source_root=Path(__file__).parent) as capture:
+            first = sys._getframe().f_lineno + 2
+            for _ in range(3):
+                loop.call_soon(record, context=context)
+            record.__name__ = "renamed"
+            second = sys._getframe().f_lineno + 1
+            loop.call_soon(record)
+            await asyncio.sleep(0)
+        self.assertEqual(seen, ["explicit"] * 3 + ["default"])
+        origins = [
+            origin
+            for _, _, origin in capture._events
+            if origin and origin[1] in ("record", "renamed")
+        ]
+        self.assertEqual(
+            origins,
+            [(f"test_sites.py:{first}", "record")] * 3
+            + [(f"test_sites.py:{second}", "renamed")],
+        )
+
+    async def test_site_cache_evicts_without_retaining_callers(self):
+        loop = asyncio.get_running_loop()
+
+        class Payload:
+            pass
+
+        def register():
+            payload = Payload()
+            handle = asyncio.Handle(lambda: payload, (), loop)
+            handle.cancel()
+            return weakref.ref(payload)
+
+        with Wakeframe(capacity=1, source_root=Path(__file__).parent) as capture:
+            ref = register()
+            gc.collect()
+            self.assertIsNone(ref())
+            line = sys._getframe().f_lineno + 1
+            handle = asyncio.Handle(lambda: None, (), loop, context=None)
+            self.assertEqual(capture._location.cache_info().currsize, 1)
+            handle._run()
+            self.assertEqual(
+                capture._events[-1][2], (f"test_sites.py:{line}", "<lambda>")
+            )
+        self.assertFalse(hasattr(capture, "_location"))
+
     async def test_hook_warning_as_error_preserves_cancellation(self):
         original = asyncio.Handle._run
         with warnings.catch_warnings():

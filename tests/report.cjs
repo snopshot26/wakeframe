@@ -12,7 +12,7 @@ function element(){
 for(const [,id] of html.matchAll(/id="([^"]+)"/g)) els.set(id,element());
 const get=id=>els.get(id);
 get("data").textContent=fs.readFileSync("examples/storm.json","utf8");
-const api=new Function("window","document","devicePixelRatio",code+"return {parse,show,selectRun,pick,comparePeaks}")({addEventListener:noop},{getElementById:get,createElement:element},1);
+const api=new Function("window","document","devicePixelRatio",code+"return {parse,show,selectRun,pick,comparePeaks,timeline}")({addEventListener:noop},{getElementById:get,createElement:element},1);
 assert.match(get("probe").textContent,/62/);
 for(const id of ["prev","next","zoom","out","fit","all","single","peak"]) get(id).onclick();
 api.selectRun(1);
@@ -25,6 +25,37 @@ api.show([{...first,name:"<img onerror=foo>",probes_only:true,probes:[first.prob
 assert.match(get("coverage").textContent,/disabled/);
 assert.match(get("caption").textContent,/^<img/);
 api.show([{...first,probes:Array(50000).fill(first.probes[0])}]);
+// The chart keeps the longest wait per pixel, but stepping still reaches every probe.
+const dense=Array.from({length:50000},(_,i)=>{
+  const lag=i===3?2:i===101?4:0.25;
+  return {deadline_ms:i*5,fired_ms:i*5+lag,resumed_ms:i*5+lag,lag_ms:lag,
+    timer_lag_ms:lag,resume_lag_ms:0,unattributed_ms:lag,spans:[]};
+});
+const preview=api.timeline(dense,0,250000,216);
+assert.equal(preview.bars.length,216);
+assert.equal(preview.bars[0],101);
+assert.equal(preview.peak,4);
+assert.equal(api.timeline(dense,0,500,216).peak,2);
+assert.equal(api.timeline(dense,16,20,216).peak,2); // A wait crosses the left edge.
+assert.equal(api.timeline(dense,17,20,216).peak,.25);
+const statsForRun=[];
+get('runStats').replaceChildren=(...items)=>statsForRun.splice(0,statsForRun.length,...items.map(x=>x.textContent));
+get('plot').clientWidth=270;
+api.show([{...first,interval_ms:5,duration_ms:250000,probes:dense},first]);
+assert.deepEqual(statsForRun,['Duration 250000.00 ms','531 callbacks','P50 0.25','P99 0.25']);
+get('prev').onclick();
+assert.equal(get('probe').textContent,'Probe 101 / 50,000');
+get('plot').onclick({offsetX:44});
+assert.equal(get('probe').textContent,'Probe 102 / 50,000');
+assert.match(get('hint').textContent,/4.00 ms lag/);
+api.selectRun(1);
+assert.equal(statsForRun.at(-1),'P99 —');
+api.show([]);
+assert.deepEqual(statsForRun,[]);
+api.show(api.parse(fs.readFileSync("benchmarks/pickup.json","utf8")));
+assert.equal(statsForRun[1], 'Callbacks off');
+assert.match(get('coverage').textContent,/disabled/);
+get('plot').clientWidth=450;
 for(const body of ["{}", "null", "bad", '{"version":1,"runs":[{}]}',JSON.stringify({version:1,runs:[{...first,probes:[{...first.probes[0],lag_ms:-1}]}]})]) assert.throws(()=>api.parse(body));
 const probe = first.probes.find(item => item.spans.length);
 for (const bad of [{...probe, spans: [...probe.spans, ...probe.spans]}, {...probe, lag_ms: 10000}]) {

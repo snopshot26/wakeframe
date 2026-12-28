@@ -40,6 +40,7 @@ th{position:sticky;top:0;background:#16202b;z-index:1}
 th:first-child,td:first-child{text-align:left}
 td{border-top:1px solid var(--rule)}
 #runs tr{cursor:pointer}
+#runs td:first-child{white-space:normal}
 #runs tr:hover{background:#1c2b37}
 #runs tr.active{background:#132c2e;box-shadow:inset 3px 0 var(--mint);color:var(--mint)}
 #runs button{border:none;background:none;padding:1px 0;font-size:14px;color:inherit;max-width:28vw;white-space:normal;text-align:left;overflow-wrap:anywhere}
@@ -48,6 +49,7 @@ td{border-top:1px solid var(--rule)}
 .meter{height:7px;background:#2a3643;border-radius:2px;overflow:hidden;min-width:60px}
 .meter i{display:block;height:100%;background:var(--timer)}
 .run-file{display:block;overflow-wrap:anywhere;font:11px/1.5 var(--mono);color:var(--muted);max-width:27vw}
+#runStats{display:none}
 #compare{margin-top:14px;gap:10px}
 #compare .row{gap:8px}
 #refLabel{overflow-wrap:anywhere;flex:1 1 180px}
@@ -89,8 +91,40 @@ summary{cursor:pointer;color:#e0eaf4}
 details p{max-width:90ch;margin:10px 0}
 footer{padding:16px 0 26px;border-top:1px solid var(--rule)}
 [hidden]{display:none!important}
-@media(max-width:900px){.grid{grid-template-columns:1fr}th,td{padding:11px 9px}.optional{display:none}}
-@media(max-width:600px){main,header,footer{width:94%}section,aside{padding:14px}header{padding:16px 0}.brand small,.narrow{display:none}h1{font-size:20px}.key{gap:11px;font-size:12px}th,td{padding:10px 6px;font-size:11px}#runs button{font-size:12px;max-width:27vw}#runs button:before{margin-right:5px}.site{grid-template-columns:1fr 1fr 1fr;gap:6px}.site>*:nth-child(1),.site>*:nth-child(2){grid-column:1/-1}.site.label>*:nth-child(-n+2){display:none}.site>*:nth-child(3){text-align:left}.actions{gap:5px}button{padding:8px 10px}}
+@media(max-width:1100px){
+  th,td{padding:11px 9px}
+  .optional,#runStats span+span{display:none}
+  #runStats:not(:empty){display:flex;gap:4px 16px;flex-wrap:wrap;color:var(--muted);margin-top:8px;font-size:12px}
+}
+@media(max-width:900px){
+  .grid{grid-template-columns:minmax(0,1fr)}
+  .actions button,#compare button,#sites button{min-width:44px;min-height:44px}
+  .site{grid-template-columns:2fr 3fr 1fr minmax(85px,1fr) 1fr}
+}
+@media(max-width:600px){
+  section,aside{padding:14px}
+  header{padding:16px 0}
+  .brand small,.narrow{display:none}
+  h1{font-size:20px}
+  .key{gap:11px;font-size:12px}
+  th,td{padding:10px 6px;font-size:12px}
+  #runs tr{height:46px}
+  #runs button{font-size:13px;max-width:34vw;padding-left:15px;position:relative}
+  #runs button:before{position:absolute;left:0;top:5px}
+  #runStats:not(:empty){display:grid;grid-template-columns:1.2fr 1fr;gap:4px}
+  #runStats span+span{display:block}
+  .site{grid-template-columns:1fr 1.5fr 1fr;gap:6px}
+  .site>*:nth-child(1),.site>*:nth-child(2){grid-column:1/-1}
+  .site.label>*:nth-child(-n+2){display:none}
+  .site>*:nth-child(3){text-align:left}
+  .actions{gap:6px}
+  button{padding:8px 10px}
+}
+@media(max-width:374px){
+  header{gap:5px}
+  .brand{font-size:18px;gap:7px}
+  header button{padding:8px 6px;font-size:12px}
+}
 </style>
 </head>
 <body>
@@ -107,6 +141,7 @@ footer{padding:16px 0 26px;border-top:1px solid var(--rule)}
 <tbody id="runs"></tbody>
 </table>
 </div>
+<div id="runStats" class="mono" role="group" aria-label="Selected run statistics"></div>
 <div id="compare" hidden>
 <div class="row">
 <p id="refLabel"></p>
@@ -148,7 +183,7 @@ footer{padding:16px 0 26px;border-top:1px solid var(--rule)}
 <details>
 <summary>How to read this capture</summary>
 <p>All times are in milliseconds. Each bar starts at the planned deadline and spans the wait to resumption. Height shows total delay. Timer lag measures late firing. Continuation lag measures the wait from firing to the next ready-queue callback, a proxy for task resumption. Early firing can make this interval longer than the delay shown.</p>
-<p>P50, P95 and P99 use the nearest rank over retained probes. P99 needs at least 100 completed probes. A single long pause may affect only the peak. Missed ticks are skipped. The peak is the longest delay. Use + to zoom around a selected probe and Fit to see the full run.</p>
+<p>P50, P95 and P99 use the nearest rank over retained probes. P99 needs at least 100 completed probes. A single long pause may affect only the peak. Missed ticks are skipped. The peak is the longest delay. Use + to zoom around a selected probe and Fit to see the full run. The height scale follows the largest visible delay. When several deadlines share a pixel, the longest delay is shown. Use the arrows to inspect every probe.</p>
 <p>Scheduling sites show where callbacks were scheduled. Occupancy counts elapsed time overlapping probe waits, including blocking. Overlap alone does not prove cause. Stripes mark gaps in coverage, including unobserved work. Whole run joins the probe waits in order, omitting time between them.</p>
 <p>Optional stack samples show the innermost Python line first, followed by its callers. Counts represent snapshots during probe waits. Short operations and code holding the GIL can be missed. Sampling cannot establish elapsed time or causality.</p>
 <p>To compare runs, select a row, set it as the reference and select another. Changes use the longest completed wait in each run, regardless of the timeline selection. Matching file basenames and line numbers can refer to different code across builds. Review the input and recording settings. Use wakeframe check for CI validation.</p>
@@ -294,6 +329,7 @@ function show(input,files=[]) {
   $('compare').hidden=input.length<2;
   runs = input;
   $('runs').replaceChildren();
+  $('runStats').replaceChildren();
   $('count').textContent = runs.length ? count(runs.length)+' run'+(runs.length===1?'':'s')+' · milliseconds' : 'No runs in this capture';
   $('table').hidden = !runs.length;
   $('analysis').hidden = true;
@@ -317,12 +353,13 @@ function show(input,files=[]) {
     meter.append(fill);
     const cell = make('td','','optional');
     cell.append(meter);
-    row.append(title, make('td',fmt(r.duration_ms),'optional'),make('td',count(r.callbacks),'narrow'),
-      make('td',count(values.length)),make('td',q(.5),'narrow'),make('td',q(.95)),
+    const p50=q(.5);
+    row.append(title, make('td',fmt(r.duration_ms),'optional'),make('td',r.probes_only?'Off':count(r.callbacks),'narrow'),
+      make('td',count(values.length)),make('td',p50,'narrow'),make('td',q(.95)),
       make('td',fmt(p99),'narrow'),
       make('td',fmt(peak),'peak'),cell);
     row.onclick = () => selectRun(i);
-    rows.push({row,btn,fill,peak,p99,file});
+    rows.push({row,btn,fill,peak,p50,p99,file});
     $('runs').append(row);
   }
   for (const item of rows) item.fill.style.width = (item.peak || 0)/(max || 1)*100+'%';
@@ -334,6 +371,10 @@ function selectRun(i) {
     btn.setAttribute('aria-pressed',i===j);
   });
   run = runs[i];
+  $('runStats').replaceChildren(...[
+    'Duration '+ms(run.duration_ms), run.probes_only?'Callbacks off':count(run.callbacks)+' callbacks',
+    'P50 '+rows[i].p50, 'P99 '+fmt(rows[i].p99)
+  ].map(text=>make('span',text)));
   comparison(i);
   current = run.probes;
   whole = false;
@@ -397,26 +438,47 @@ function center(width) {
   start=Math.max(0,Math.min(duration-width,current[index].deadline_ms-width/2));
   end=start+width;
 }
+// Keep one representative per CSS pixel for both drawing and hit testing.
+function timeline(probes,from,to,pixels) {
+  const columns=[];
+  let peak=0;
+  for(let i=0;i<probes.length;i++){
+    const p=probes[i];
+    if(p.deadline_ms>to) break;
+    if(p.deadline_ms<from && p.resumed_ms<=from) continue;
+    const col=Math.max(0,Math.floor(pixels*(p.deadline_ms-from)/(to-from)));
+    const prev=columns[col];
+    if(prev===undefined || probes[prev].lag_ms<p.lag_ms) columns[col]=i;
+    peak=Math.max(peak,p.lag_ms);
+  }
+  return {columns,bars:columns.filter(i=>i!==undefined),peak};
+}
+let visible;
 function draw() {
   const [ctx,w] = surface('plot');
-  const x = t => 44+(w-54)*(t-start)/(end-start);
-  const peak=current[topIndex].lag_ms;
-  const cap = peak || 1;
+  const width=Math.max(1,w-54);
+  const x = t => 44+width*(t-start)/(end-start);
+  visible=timeline(current,start,end,width);
+  const cap = visible.peak || 1;
   $('caption').textContent = run.name+(run.loop_impl?' · '+run.loop_impl:'')+' · '+ms(run.interval_ms)+' interval';
   $('zoom').disabled=end-start<=Math.max(.00001,run.interval_ms/2);
   $('out').disabled=$('fit').disabled=start===0 && end===duration;
   ctx.font='11px monospace';
   ctx.textAlign='right';
+  const digits=end-start<.1?4:2;
+  const labels=Array.from({length:5},(_,i)=>String(Number((start+(end-start)*i/4).toFixed(digits))));
+  // Allow room for a flush edge label plus half the adjacent centered label.
+  const spacing=8+11*Math.max(...labels.map(text=>text.length));
+  const step=width>=4*spacing?1:width>=2*spacing?2:4;
   for(let i=0;i<=4;i++){
     const y=15+i*41;
     ctx.fillStyle='#2a3744';
     ctx.fillRect(44,y,w-54,1);
     ctx.fillStyle='#a4b3c5';
     ctx.fillText(String(Number((cap*(4-i)/4).toPrecision(3))),39,y+4,39);
-    if(w<420 && i%2) continue;
-    const t=start+(end-start)*i/4;
+    if(i%step) continue;
     ctx.textAlign=i===4?'right':i===0?'left':'center';
-    ctx.fillText(String(Number(t.toFixed(2))),x(t),201,(w-54)/4);
+    ctx.fillText(labels[i],44+width*i/4,201,width*.46);
     ctx.textAlign='right';
   }
   ctx.save();
@@ -442,23 +504,29 @@ function draw() {
       ctx.fillRect(a-1,5,1,173);
     }
   }
-  for(const p of current) if(p!==selected && p.resumed_ms>=start && p.deadline_ms<=end) bar(p,false);
+  for(const i of visible.bars) if(i!==index) bar(current[i],false);
   bar(selected,true);
   ctx.restore();
   hint();
 }
 function hint(i) {
-  $('hint').textContent = i===undefined?'Click a bar to inspect · Deadline (ms)': 'Probe '+(i+1)+' · '+ms(current[i].deadline_ms)+' → '+ms(current[i].lag_ms)+' lag';
+  $('hint').textContent = i===undefined?'Select a bar · Deadline (ms)': 'Probe '+(i+1)+' · '+ms(current[i].deadline_ms)+' → '+ms(current[i].lag_ms)+' lag';
 }
 function nearest(e) {
+  const {columns,bars}=visible;
+  const hit=columns[Math.floor(e.offsetX-44)];
+  if(hit!==undefined) return hit;
+  if(!bars.length) return index;
   const time=start+(end-start)*(e.offsetX-44)/Math.max(1,$('plot').clientWidth-54);
-  let a=0,b=current.length;
+  let a=0,b=bars.length;
   while(a<b){
     const mid=(a+b)>>1;
-    if(current[mid].deadline_ms<time) a=mid+1;
+    if(current[bars[mid]].deadline_ms<time) a=mid+1;
     else b=mid;
   }
-  return a===current.length || (a && time-current[a-1].resumed_ms<current[a].deadline_ms-time)?a-1:a;
+  const left=bars[a-1], right=bars[a];
+  if(!a) return right;
+  return right===undefined || time-current[left].resumed_ms<current[right].deadline_ms-time?left:right;
 }
 function stacks(probes) {
   $('stacks').hidden=run.sample_ms===undefined;
@@ -534,7 +602,7 @@ function sites() {
 }
 $('plot').onmousemove=e=>hint(nearest(e));
 $('plot').onmouseleave=()=>hint();
-$('plot').onclick=e=>pick(nearest(e));
+$('plot').onclick=e=>{pick(nearest(e));hint(index)};
 $('single').onclick=()=>{whole=false;sites()};
 $('all').onclick=()=>{whole=true;sites()};
 $('prev').onclick=()=>pick(index-1);

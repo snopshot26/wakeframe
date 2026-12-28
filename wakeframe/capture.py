@@ -47,8 +47,9 @@ def _locations(root, capacity):
         tag = sha256(key.encode("utf-8", "surrogatepass")).hexdigest()[:16]
         return f"{tag}@{name[:120]}"
 
-    def location(frame):
-        return f"{label(frame.f_code.co_filename)}:{frame.f_lineno}"
+    @functools.lru_cache(maxsize=min(capacity, 1024))
+    def location(filename, line):
+        return f"{label(filename)}:{line}"
 
     return location
 
@@ -66,8 +67,9 @@ def _snapshot(thread_id, location):
                 isinstance(module, str) and module.startswith("asyncio.")
             ):
                 break
-            if frame.f_lineno is not None:
-                lines.append(location(frame))
+            line = frame.f_lineno
+            if line is not None:
+                lines.append(location(frame.f_code.co_filename, line))
             frame = frame.f_back
         return lines
     finally:
@@ -75,20 +77,22 @@ def _snapshot(thread_id, location):
 
 
 def _site(location):
-    # Skip this module and asyncio's own scheduling helpers.
-    frame = sys._getframe(2)
+    # Skip _site, _origin and observe. Check the actual caller at every
+    # registration, including wrappers and direct Handle construction.
+    frame = sys._getframe(3)
     try:
-        for _ in range(20):
+        for _ in range(19):
             if frame is None:
                 break
             module = frame.f_globals.get("__name__", "")
-            spec = frame.f_globals.get("__spec__")
-            internal = module in (__name__, "wakeframe.__main__") or (
-                module == "__main__"
-                and getattr(spec, "name", "") == "wakeframe.__main__"
-            )
-            if not internal and not module.startswith("asyncio."):
-                return location(frame)
+            # call_soon and _call_soon are both in base_events.
+            if module != "asyncio.base_events" and not module.startswith("asyncio."):
+                if module not in (__name__, "wakeframe.__main__") and not (
+                    module == "__main__"
+                    and getattr(frame.f_globals.get("__spec__"), "name", "")
+                    == "wakeframe.__main__"
+                ):
+                    return location(frame.f_code.co_filename, frame.f_lineno)
             frame = frame.f_back
         return "unknown"
     finally:
@@ -102,8 +106,9 @@ def _lookup(table, obj):
 
 
 def _store(table, obj, value, capacity):
-    table[id(obj)] = (weakref.ref(obj), value)
-    table.move_to_end(id(obj))  # CPython can reuse ids of expired weak references.
+    key = id(obj)
+    table[key] = (weakref.ref(obj), value)
+    table.move_to_end(key)  # CPython can reuse ids of expired weak references.
     if len(table) > capacity:
         table.popitem(last=False)
 
@@ -174,6 +179,8 @@ class Wakeframe:
     def _origin(self, callback):
         # Avoid triggering user-defined __getattr__ on arbitrary callable objects.
         kind = type(callback)
+        if kind is types.FunctionType:
+            return _site(self._location), callback.__name__[:120]
         owner = None
         if (
             kind in (types.MethodType, types.BuiltinMethodType)
@@ -280,8 +287,8 @@ class Wakeframe:
                 "(--probes-only) for timing only."
             )
 
-        def observe(self, callback, args, loop, *a, **kw):
-            init(self, callback, args, loop, *a, **kw)
+        def observe(self, callback, args, loop, context=None):
+            init(self, callback, args, loop, context)
             active = capture
             if (
                 active is not None

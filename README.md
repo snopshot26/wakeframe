@@ -8,6 +8,14 @@ Wakeframe records the tasks and callbacks that ran while an event-loop probe was
 
 [![Two runs of the same work. One long queue delays a probe by 328 ms, four workers by 38 ms.](assets/queue.gif)](https://snopshot26.github.io/wakeframe/)
 
+## Can an import job keep the service responsive?
+
+[**Explore a replay of 2,964,624 NYC taxi pickups**](https://snopshot26.github.io/wakeframe/pickup.html) · [All 64 runs and reproduction steps](benchmarks/)
+
+The same 46,323 callbacks produced the same pickup counts. Enqueuing them all at once gave a median peak delay of **589.38 ms**. Yielding every 64 callbacks brought it to **3.83 ms** in this replay. The producer controls that difference. Full tracing has a separate cost, measured against both probes and an uninstrumented loop.
+
+The viewer now rescales the visible time window and preserves spikes when multiple probes share a pixel. Use the arrow controls to inspect individual probes on small screens. Run from this checkout for the updated viewer and capture code.
+
 ## Pick a capture mode
 
 | What you need | How to run it | What you get |
