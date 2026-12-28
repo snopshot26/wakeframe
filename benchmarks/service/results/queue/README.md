@@ -51,6 +51,38 @@ python benchmarks/service/lab.py replay queue-data/probes-confirm/probes-confirm
 
 The [off archive](off.tar.xz) contains client and server receipts with no Wakeframe import in the server. For the known failed series, `python benchmarks/service/lab.py replay queue-data/probes-only/probes-only` prints the incomplete report and exits 1. A changed receipt or inconsistent queue order exits 2. Use the included checksums and machine-readable results to distinguish archive integrity, client observations and diagnostic completeness. The clocks validate consistency on one host, not authenticity.
 
+## Replay fixed records in CI
+
+From the repository root run `python -m unittest discover -s benchmarks/service -p test_fixed.py -v`. The [workflow](../../../../.github/workflows/test.yml) replays the three archives without starting a server. A green test job means the CLI returned every expected status, including the original **review**. For your own budget, require exit 0 and stop on any other status.
+
+After `--keep queue-data` above, each diagnostic directory has a separate `pairs.csv`. All eight rows use A as baseline and B as current, including trials that ran B first. The off block has no probes. Its **client** result comes from `off.verdict` in the JSON from `queue_effect.py`. Check this field explicitly. Successful replay also prints incomplete or missed results.
+
+Try each command separately. These illustrative limits exercise the CLI on known observations. Set your own limits before collecting fresh data.
+
+```sh
+first=queue-data/probes-only/probes-only
+repeat=queue-data/probes-confirm/probes-confirm
+head -n 6 "$repeat/pairs.csv" > "$repeat/five.csv"
+
+python -m wakeframe check "$repeat/0001-b/trace.json" --max-lag-ms 20  # 0 pass
+python -m wakeframe check "$repeat/0001-a/trace.json" --max-lag-ms 20  # 1 exceeded
+python -m wakeframe check "$repeat/0001-b/trace.json" --max-lag-ms -1  # 2 invalid
+python -m wakeframe check "$first/0002-a/trace.json" --max-lag-ms 20   # 3 unreliable
+
+python -m wakeframe series "$repeat/pairs.csv" --max-increase-ms 0    # 0 pass
+python -m wakeframe series "$repeat/pairs.csv" --max-increase-ms -60  # 1 fail
+python -m wakeframe series "$repeat/five.csv" --max-increase-ms 0     # 2 invalid
+python -m wakeframe series "$first/pairs.csv" --max-increase-ms 0     # 3 review
+```
+
+* **Hard limit.** In the repeat's first pair the peak lag fell from 61.742 to 13.812 ms. In the first block the unfinished wait in `0002-a` already exceeded 20 ms. That check is unreliable even though completed probes also exceeded the cap.
+* **Paired lag.** The first interval crosses zero with an upper endpoint of +8.317 ms. Its unfinished wait is shorter than the completed maximum, so the lag interval is still computable. The client failure still prevents any conclusion from that block. In the repeat, the median change in maximum lag was −46.965 ms [−50.132, −40.816]. Requiring a 60 ms reduction fails.
+* **Client latency.** The unprofiled 39.62% reduction is a separate p95 result. A recording alone cannot verify that every response arrived or that the same work finished.
+
+[Negative tests](../../test_fixed.py) change temporary copies only. A mismatched loop or broken JSON is invalid. Dropped probes, a pending wait beyond the measured peak or only 99 probes for a p99 comparison require review. Fewer than six pairs make the manifest invalid.
+
+## Collect a new series separately
+
 For a fresh experiment install the [optional dependencies and example](../../README.md#check-the-handler), then replace `EXAMPLE` with its path. Keep the CPU affinity appropriate for your host.
 
 ```sh

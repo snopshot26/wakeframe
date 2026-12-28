@@ -123,10 +123,26 @@ def process(root):
     return rows
 
 
+def write_pairs(folder):
+    # replay() verified the plan and policy for every arm. Execution order
+    # alternates, but baseline is always "all", even on a BA pair.
+    plan = read(folder / "plan.json")
+    pairs = {}
+    for number, key, _ in lab.sequence(plan):
+        pairs.setdefault(number, []).append(f"{key}/trace.json")
+    with (folder / "pairs.csv").open("x", encoding="utf-8", newline="") as out:
+        writer = csv.writer(out, lineterminator="\n")
+        writer.writerow(("baseline", "current"))
+        for paths in pairs.values():
+            writer.writerow(sorted(paths))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--keep", type=Path, help="retain source JSON in a new directory"
+        "--keep",
+        type=Path,
+        help="save source JSON and probe pair manifests in a new directory",
     )
     parser.add_argument(
         "--csv", action="store_true", help="emit per-run values instead of the decision"
@@ -141,6 +157,9 @@ def main():
     results = {
         name: effects([r for r in rows if r["block"] == name]) for name in BLOCKS
     }
+    if args.keep:
+        for name in ("probes-only", "probes-confirm"):
+            write_pairs(args.keep / name / name)
     if args.csv:
         writer = csv.DictWriter(sys.stdout, rows[0].keys(), lineterminator="\n")
         writer.writeheader()
