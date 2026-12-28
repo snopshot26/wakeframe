@@ -1,0 +1,9 @@
+# Optional tools for the observed Linux matrix, including their dependencies.
+iniconfig==2.3.1
+packaging==26.4
+pluggy==1.7.0
+Pygments==2.21.1
+pytest==9.2.0
+pytest-asyncio==1.5.0
+typing_extensions==4.16.0
+uvloop==0.24.0
