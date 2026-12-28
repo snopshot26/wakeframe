@@ -50,3 +50,63 @@ Expect exit 0, `summary.complete` true, 120 measured completions and identical m
 Each new HTTP/1.1 connection occupies one of eight slots. Another eight requests can wait for a slot. Queue overflow, expiry before dispatch, refused connections and incorrect replies all count against the offered total. Timestamps use monotonic nanoseconds. For each receipt, subtract `scheduled_ns` from `release_ns` for generator lag. A release at least one period late increments `late_releases`. Subtract `start_ns` from `finish_ns` for latency including connection setup. Throughput divides successful replies by the longer of the offered window (three seconds) and the time from the first scheduled request through the last finish.
 
 Match handler entries only by ID within the same `capture_id`. Two pipe exchanges bracket the measured phase. Each server mark lies between the corresponding client send and receive, up to a clock offset. Half the round trip bounds the midpoint uncertainty. Assuming a constant offset, intersect both ranges of `[server − receive, server − send]` to obtain `server_minus_client_ns`. Inconsistent bounds or missing or duplicate IDs invalidate the run. These marks cannot establish when bytes arrived at a socket. A profiler's elapsed times require their own origin on the server clock.
+
+## Separate dependency waits from local work
+
+Use the same handler and request schedule in every case. The controlled work sits just before the greeting. Only IDs divisible by five receive extra work, in both warm-up and measurement. For the three recording modes, install Wakeframe in the environment or point Python at this checkout. From this directory, keep the optional example from above to exercise aiohttp. Omit `--example` to run the standard library control instead.
+
+```sh
+export PYTHONPATH="$(cd ../.. && pwd)"
+out=$(mktemp -d)
+python client.py --scenario upstream --mode off > "$out/dependency.json"
+python lab.py collect "$out/incident" --example "$d/web_srv.py" --scenario burst --mode full
+python lab.py replay "$out/incident"
+python - "$out/incident" <<'PYTHON'
+import json, sys
+from pathlib import Path
+from wakeframe import write_report
+
+folder = Path(sys.argv[1]) / "0001-a"
+write_report(json.loads((folder / "trace.json").read_bytes()), html_path=folder / "report.html")
+PYTHON
+```
+
+Check `archive_complete` before interpreting an incident. Open `0001-a/report.html` locally. Find one delayed request, for example `r0005`, in `0001-a/receipt.json`. Join its `receipts` row and `server.handlers` entry by ID. Compare the scheduled response latency with the two stages below. Other requests may overlap or finish out of order.
+
+| Scenario | Added work per selected request | Expected evidence |
+| --- | --- | --- |
+| `idle` | None | Both stages short under light load. Use this to see normal local variation. |
+| `upstream` | Wait for a loopback peer in a third process to delay its acknowledgement by 48 ms | Time before readiness, with a measured peer wait. The service loop can still respond to probes. A slow reply alone cannot identify a local scheduling site. |
+| `long` | One blocking callback of 48 ms | Time after readiness, with a single long neighboring callback. |
+| `burst` | 32 callbacks queued with `call_soon`, each blocking for 1.5 ms | Time after readiness, with many short neighbors at a common scheduling site. |
+| `mixed` | Peer wait followed by the burst | Both stages can be slow. The local profile can explain only part of the delay. |
+
+* **Before readiness.** Start at `enter_ns`. Each handler awaits a controlled Future. A selected upstream call also records `peer_wait_ns` from the peer's own clock and `ack_ns` when the application reads its reply. This interval includes local processing. Neither timestamp establishes socket readiness.
+* **After readiness.** The server calls `set_result` between `ready_before_ns` and `ready_ns`. Local jobs are queued just before that call. The continuation records `resume_ns` on waking. Its delay is between `resume_ns − ready_ns` and `resume_ns − ready_before_ns`. The greeting runs before `exit_ns`. Client time outside the handler remains separate.
+
+The server brackets entry into the profiler with `origin_ns` and exit with `end_ns`. For a trace coordinate in milliseconds, add that value times one million to **both** origin bounds for a server time range in nanoseconds. Allow 1 µs for float conversion. To express it on the client clock, subtract the upper offset from the lower time and the lower offset from the upper time. Keep uncertain overlaps separate. A neighboring callback is evidence of occupied loop time, without proof of request ownership.
+
+## Archive and replay
+
+Use a fresh directory per collection. This example alternates the order of two diagnostic modes. It measures no change to the scheduling policy.
+
+```sh
+python lab.py collect "$out/pairs" --scenario burst --mode off --compare-mode full --pairs 2
+python lab.py replay "$out/pairs" --pair 2
+```
+
+Expect rows `0002-b` then `0002-a`. In each successful burst run, check 120 measured greetings and 896 jobs including 128 in warm-up. Replay recomputes both latency percentiles and the throughput and error table. It checks the whole archive even when displaying one pair. Never combine mode rows into a single latency distribution.
+
+| Mode | Measurement in a fresh service process |
+| --- | --- |
+| `off` | Application marks only. No Wakeframe import. |
+| `debug`, `debug10` | asyncio debug warnings at 100 ms or 10 ms, with durations only. No Wakeframe import. Short callbacks can escape both thresholds. |
+| `probes-only` | Timer and continuation at 5 ms cadence without callback hooks. |
+| `full` | Same probes with callback tracing. |
+| `sampling` | Full tracing plus stack sampling every 5 ms. |
+
+Each run drains its warm-up and all background work. At shutdown two loop turns allow an already due timer and its continuation to finish. `server.cpu_ns` and `elapsed_ns` cover the measured server window including any active profiler. `peak_rss_bytes` is the process high-water mark through that point on Linux and macOS, including startup. Other platforms report null. Only the traced modes time report generation (`analysis_ns`) and one canonical JSON encoding (`serialization_ns`) separately, with corresponding CPU times. Those costs exclude transfer and disk writes.
+
+* `plan.json` records machine information, load, scenario and order before launch. The final `index.json` contains SHA-256 checksums for the plan and receipts. Each receipt records handler and package versions, hashes of measured source files, the mode, IDs, app marks, server counters and the checksum of its separate v1 recording when present. The job digest covers sorted job IDs, one per line with a final newline. Replay verifies the actual list against the schedule on each side of the warm-up boundary.
+* Exit 0 means all runs and requested traces are complete. Exit 1 retains unsuccessful requests, incomplete work, dropped observations, sampling failure or an overdue probe at shutdown. Inspect `summary.complete` and `trace.complete` separately. Exit 2 indicates a collection or verification error, including a missing file, changed checksum, reused capture, invalid trace or inconsistent summary. Preserve every failed attempt. Checksums detect accidental changes and are not signatures.
+* For a blind review, copy only the neutral `trace.json` files under shuffled names. Keep the mapping and full receipts separate until comparison. The experiment stores synthetic IDs and hashes without message bodies, absolute paths or debug representations. Review filenames, callback names, environment details and all traces before sharing.

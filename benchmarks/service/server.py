@@ -11,10 +11,13 @@ import sys
 from time import monotonic_ns
 
 import fixture
+from observation import MODES, Observation
+from workload import SCENARIOS, Work, dependency, digest, settings
 
 
 class Service:
-    def __init__(self):
+    def __init__(self, scenario="idle", port=None):
+        self.work = Work(scenario, port)
         self.events = []
         self.active = 0
         self.idle = asyncio.Event()
@@ -29,6 +32,7 @@ class Service:
         self.active += 1
         self.idle.clear()
         try:
+            await self.work.wait(event)
             yield
         finally:
             event["exit_ns"] = monotonic_ns()
@@ -62,8 +66,8 @@ class Service:
             await runner.cleanup()
 
 
-async def serve(capture_id, example):
-    service = Service()
+async def serve(capture_id, example, scenario, mode):
+    observation = Observation(mode, example)
 
     def send(**data):
         print(json.dumps(dict(capture_id=capture_id, **data)), flush=True)
@@ -73,19 +77,39 @@ async def serve(capture_id, example):
         if command.strip() != phase:
             raise RuntimeError(f"expected {phase}")
         await service.idle.wait()
-        # Keep transmission of the full report outside both clock brackets.
-        send(phase=phase, server_ns=monotonic_ns())
+        await service.work.drained.wait()
 
-    async with service.listen(example) as port:
-        send(port=port)
-        await boundary("start")
-        await boundary("stop")
-        send(handlers=service.events, wakeframe_loaded="wakeframe" in sys.modules)
+    async with dependency(settings(scenario)) as upstream:
+        service = Service(scenario, upstream)
+        async with service.listen(example) as port:
+            send(port=port)
+            await boundary("start")
+            warmup_jobs = len(service.work.done)
+            with observation.measure():
+                send(phase="start", server_ns=monotonic_ns())
+                await boundary("stop")
+                # Let a due timer and its queued continuation finish in all modes.
+                await asyncio.sleep(0)
+                await asyncio.sleep(0)
+                send(phase="stop", server_ns=monotonic_ns())
+            jobs = service.work.done
+            send(
+                handlers=service.events,
+                work=service.work.config,
+                warmup_jobs=warmup_jobs,
+                completed_jobs=jobs,
+                jobs_sha256=digest(jobs),
+                **observation.data,
+            )
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("capture_id")
     parser.add_argument("--example", type=Path)
+    parser.add_argument("--scenario", choices=SCENARIOS, default="idle")
+    parser.add_argument("--mode", choices=MODES, default="off")
     args = parser.parse_args()
-    asyncio.run(serve(args.capture_id, args.example), debug=False)
+    asyncio.run(
+        serve(args.capture_id, args.example, args.scenario, args.mode), debug=False
+    )

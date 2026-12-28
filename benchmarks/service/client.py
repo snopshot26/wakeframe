@@ -13,6 +13,8 @@ from time import monotonic_ns
 from uuid import uuid4
 
 from fixture import DIGEST, HOST
+from observation import MODES, TRACED
+from workload import SCENARIOS, digest, job_ids, selected, settings
 
 SECOND = 1_000_000_000
 
@@ -196,16 +198,83 @@ def analyze(warmup, measured, handlers, plan, valid):
     )
 
 
-async def run(example=None, plan=Traffic()):
+def work_complete(server, scenario, warmup, measured):
+    config = settings(scenario)
+    jobs = server.get("completed_jobs", [])
+    split = server.get("warmup_jobs")
+
+    def expected(rows):
+        return sorted(job for row in rows for job in job_ids(row["id"], config))
+
+    return (
+        server.get("work") == config
+        and type(split) is int
+        and 0 <= split <= len(jobs)
+        and sorted(jobs[:split]) == expected(warmup)
+        and sorted(jobs[split:]) == expected(measured)
+        and server.get("jobs_sha256") == digest(jobs)
+    )
+
+
+def ordered(event, scenario):
+    keys = ["enter_ns"]
+    upstream = settings(scenario)["upstream_ns"]
+    if upstream and selected(event["id"]):
+        keys.append("ack_ns")
+        if (
+            not 0
+            < event.get("peer_wait_ns", 0)
+            <= event.get("ack_ns", 0) - event["enter_ns"]
+        ):
+            return False
+    elif "ack_ns" in event or "peer_wait_ns" in event:
+        return False
+    keys.extend(["ready_before_ns", "ready_ns", "resume_ns", "exit_ns"])
+    times = [event.get(key) for key in keys]
+    return all(type(t) is int for t in times) and times == sorted(times)
+
+
+def recompute(report):
+    plan = Traffic(**report["traffic"])
+    mode, scenario = report["mode"], report["scenario"]
+    server = report["server"]
+    marks = report["brackets"]
+    bounds = offsets(marks)
+    rows = report["receipts"]
+    warmup, measured = rows[: plan.warmup], rows[plan.warmup :]
+    handlers = server.get("handlers", [])
+    work_ok = work_complete(server, scenario, warmup, measured)
+    valid = (
+        bounds is not None
+        and bounds == report["server_minus_client_ns"]
+        and report["control_error"] is None
+        and report["server_exit"] == 0
+        and server.get("mode") == mode
+        and server.get("wakeframe_loaded") is (mode in TRACED)
+        and work_ok
+        and all(ordered(event, scenario) for event in handlers)
+        and all(
+            row["sha256"] == sha256(f"Hello, {row['id']}".encode()).hexdigest()
+            for row in rows
+            if row["result"] == "ok"
+        )
+    )
+    result = analyze(warmup, measured, handlers, plan, valid)
+    result["work_complete"] = work_ok
+    return result
+
+
+async def run(example=None, plan=Traffic(), *, scenario="idle", mode="off"):
     capture_id = uuid4().hex
     command = [sys.executable, str(Path(__file__).with_name("server.py")), capture_id]
+    command.extend(["--scenario", scenario, "--mode", mode])
     if example:
         command.extend(["--example", str(example)])
     process = await asyncio.create_subprocess_exec(
         *command,
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
-        limit=1024 * 1024,
+        limit=8 * 1024 * 1024,
     )
     marks = []
     server = {}
@@ -232,33 +301,32 @@ async def run(example=None, plan=Traffic()):
             with suppress(ProcessLookupError):
                 process.kill()
         await process.wait()
-    bounds = offsets(marks)
-    valid = (
-        bounds is not None
-        and failure is None
-        and process.returncode == 0
-        and server.get("wakeframe_loaded") is False
-    )
-    return dict(
+    report = dict(
         capture_id=capture_id,
-        mode="off",
+        mode=mode,
+        scenario=scenario,
         traffic=asdict(plan),
         backend="aiohttp" if example else "stdlib",
         example_sha256=DIGEST if example else None,
         brackets=marks,
-        server_minus_client_ns=bounds,
+        server_minus_client_ns=offsets(marks),
         server_exit=process.returncode,
         control_error=failure,
         server=server,
         receipts=warmup + measured,
-        summary=analyze(warmup, measured, server.get("handlers", []), plan, valid),
     )
+    report["summary"] = recompute(report)
+    return report
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--example", type=Path, help="pinned copy of web_srv.py")
+    parser.add_argument("--scenario", choices=SCENARIOS, default="idle")
+    parser.add_argument("--mode", choices=MODES, default="off")
     args = parser.parse_args()
-    report = asyncio.run(run(args.example), debug=False)
+    report = asyncio.run(
+        run(args.example, scenario=args.scenario, mode=args.mode), debug=False
+    )
     print(json.dumps(report, indent=2))
     sys.exit(0 if report["summary"]["complete"] else 1)
