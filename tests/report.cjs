@@ -199,7 +199,7 @@ for(const test of fixture.cases) {
 
 async function imports() {
   const load=(...files)=>get('file').onchange({target:{files}});
-  const file=(name,text)=>({name,arrayBuffer:async()=>Buffer.from(text)});
+  const file=(name,text)=>({name,size:Buffer.byteLength(text),arrayBuffer:async()=>Buffer.from(text)});
   const good=file('legacy.json',get('data').textContent);
   await load(good);
   assert.match(get('status').textContent,/Imported/);
@@ -209,11 +209,21 @@ async function imports() {
   const state=()=>['probe','caption','refLabel','warn','coverage','limits'].map(id=>get(id).textContent);
   const saved=state();
   assert.match(get('refLabel').textContent,/legacy.json/);
+  // Reject the entire batch before allocating any buffers, even for file one.
+  const limit=128*1024*1024;
+  let reads=0;
+  const sized=size=>({...good,size,arrayBuffer:async()=>{reads++;return good.arrayBuffer()}});
+  for(const batch of [[sized(limit+1)],[sized(limit),sized(1)]]) {
+    await load(...batch);
+    assert.equal(reads,0);
+    assert.match(get('status').textContent,/128 MiB/);
+    assert.deepEqual(state(),saved);
+  }
   for(const bad of [
     file('broken.json','{'),
     file('conflict.json',JSON.stringify({version:1,runs:[{...first,probes_only:true}]})),
     file('encoding.json',Buffer.from('{"version":1,"runs":[],"extra":"\xff"}','latin1')),
-    {name:'missing.json',arrayBuffer:async()=>{throw Error('read failed')}}
+    {name:'missing.json',size:0,arrayBuffer:async()=>{throw Error('read failed')}}
   ]) {
     await load(good,bad);
     assert.match(get('status').textContent,/Could not import/);
@@ -221,6 +231,9 @@ async function imports() {
   }
   await load();
   assert.deepEqual(state(),saved);
+  await load(sized(limit));
+  assert.equal(reads,1);
+  assert.match(get('status').textContent,/Imported/);
   const pending=load(file('slow.json','{"version":1,"runs":[]}'));
   get('reset').onclick();
   await pending;

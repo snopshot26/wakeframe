@@ -1,0 +1,35 @@
+{
+  "chromium": "161.0.8219.4",
+  "bytes": 9972685,
+  "heap_before": 1267264,
+  "import_ms": 1078.1999999284744,
+  "heap_after": 13405228,
+  "renderer_count": 1,
+  "rss_before": 108900352,
+  "rss_max": 189222912,
+  "samples": 113,
+  "runs": 1,
+  "probes": 56031,
+  "peak_ms": 44.772591,
+  "duration_ms": 90386.402792,
+  "dropped": 0,
+  "warning": "",
+  "overview": {
+    "best": 43814,
+    "peakColumn": 635,
+    "columns": 788
+  },
+  "pick_ms": 17.300000071525574,
+  "zoom_ms": 24.899999976158142,
+  "zoom": {
+    "best": 43814,
+    "peakColumn": 483,
+    "columns": 788
+  },
+  "tail": {
+    "best": 43814,
+    "peakColumn": 483,
+    "columns": 788
+  },
+  "sha256": "f12d4794e2403865beed4fe7fd75e2193af50bf14f5b8605b035d724bbbfaa98"
+}

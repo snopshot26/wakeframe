@@ -787,6 +787,12 @@ $('file').onchange=async e=>{
   e.target.value='';
   if(!files.length) return;
   const token=++version;
+  // Check the entire selection before buffering or decoding the first file.
+  const maxMiB=128;
+  if(files.reduce((sum,file)=>sum+file.size,0)>maxMiB*1024*1024) {
+    $('status').textContent='Could not import. The current view is unchanged. Select up to '+maxMiB+' MiB total or record a shorter capture.';
+    return;
+  }
   $('status').textContent='Reading capture…';
   try {
     const input=[], names=[];

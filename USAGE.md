@@ -27,6 +27,14 @@ cannot be read or contains contradictory data, the viewer keeps the
 previous runs, reference and selected probe. **Reset** restores the
 embedded recording.
 
+Select at most **128 MiB total** per import. Larger selections are rejected
+before reading any file. Try fewer files or record a shorter capture.
+The browser needs extra memory to decode and validate the data. A smaller
+file can still exhaust memory, especially with many runs, callbacks or
+samples. This limit applies to the file picker only. An HTML report already
+contains its recording, which the browser loads when you open the page.
+See the [long recording checks](benchmarks/long-report/README.md).
+
 A **Partial** row still shows the retained measurements. Select it to see
 what is missing. Dropped records, failed sampling, an overdue probe at
 shutdown or a run with no completed probes prevent a comparison in the
