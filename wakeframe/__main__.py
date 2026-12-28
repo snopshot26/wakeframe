@@ -12,6 +12,13 @@ from .demo import demo
 from .output import same_file, write_report
 
 
+class _SingleLimit(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(namespace, self.dest) is not None:
+            raise argparse.ArgumentError(self, "specify this limit only once")
+        setattr(namespace, self.dest, values)
+
+
 def _script(path, args, report, options):
     """Capture sequential Runner.run calls in a Python file's main thread."""
     # The script may rebind asyncio.Runner. Restore the class we patched.
@@ -113,8 +120,36 @@ def main(argv=None):
     sub.add_argument(
         "--json", action="store_true", help="write machine-readable results to stdout"
     )
+    sub = commands.add_parser(
+        "series",
+        help="check median changes in peak or p99 lag across paired recordings",
+        description="Use a two-sided 95% median interval for each named run.",
+        epilog="Exit codes: 0 pass, 1 fail, 2 invalid input, 3 review.",
+        allow_abbrev=False,
+    )
+    sub.add_argument(
+        "pairs",
+        type=Path,
+        help="CSV with baseline,current relative paths (6-1000 pairs)",
+    )
+    metric = sub.add_mutually_exclusive_group(required=True)
+    metric.add_argument(
+        "--max-increase-ms",
+        action=_SingleLimit,
+        metavar="N",
+        help="largest allowed median peak lag change (current minus baseline, may be negative)",
+    )
+    metric.add_argument(
+        "--p99-increase-ms",
+        action=_SingleLimit,
+        metavar="N",
+        help="largest allowed median p99 change (100+ probes per run, may be negative)",
+    )
+    sub.add_argument(
+        "--json", action="store_true", help="write machine-readable results to stdout"
+    )
     tokens = sys.argv[1:] if argv is None else list(argv)
-    if tokens and tokens[0] == "check":
+    if tokens and tokens[0] in ("check", "series"):
         from .check import LABELS, check
 
         # argparse treats signed exponents like -1e-6 as option names.
@@ -126,7 +161,12 @@ def main(argv=None):
                 and not tokens[i].startswith("--")
             ):
                 tokens[i - 1 : i + 1] = [tokens[i - 1] + "=" + tokens[i]]
-        return check(parser.parse_args(tokens))
+        args = parser.parse_args(tokens)
+        if args.command == "series":
+            from .series import series
+
+            return series(args)
+        return check(args)
     args = parser.parse_args(tokens)
     if args.command == "export":
         from .trace import export

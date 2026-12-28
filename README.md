@@ -20,6 +20,17 @@ Start with timing only. Full tracing hooks CPython internals and can change queu
 
 **Comparing two checkouts?** Two packages can both schedule work at `worker.py:12`. Wakeframe prefixes nested file names with a short tag derived from the relative path. Moving the project as a whole keeps that tag stable. [Choose a source root](USAGE.md#match-sites-across-runs) and refresh old baselines before comparing scheduling sites.
 
+## Did moving SQLite off the loop help consistently?
+
+From a checkout with Wakeframe installed, run the same SQLite aggregation in a fresh process for each measurement. The example verifies the totals and alternates which version goes first.
+
+```sh
+python examples/compare_rollup.py measurements --pairs 8
+wakeframe series measurements/pairs.csv --max-increase-ms 0
+```
+
+Each pair contributes one change in peak lag, **thread minus inline**. The command reports a distribution-free interval for the median change. An interval crossing the budget returns **review** (exit 3). Use independent repetitions under comparable load. Keep [individual hard limits](USAGE.md#check-a-recording-in-ci) for spikes that must never pass.
+
 ## Find the line in a minute
 
 1. Open **Storm** in the [offline report viewer](https://snopshot26.github.io/wakeframe/). Select the tallest spike.
@@ -47,7 +58,7 @@ The export runs offline. Review file names, callback names and sampled stacks be
 
 ## Stop a slowdown before it ships
 
-[Download the wheel](https://github.com/snopshot26/wakeframe/releases/latest) for CPython 3.11–3.14. Install it with `python -m pip install ./wakeframe-0.6.0-py3-none-any.whl`. Record the same workload on the reference revision and on the candidate. Use the same script name, loop, interpreter and capture settings.
+[Download the wheel](https://github.com/snopshot26/wakeframe/releases/latest) for CPython 3.11–3.14. Install it with `python -m pip install ./wakeframe-0.7.0-py3-none-any.whl`. Record the same workload on the reference revision and on the candidate. Use the same script name, loop, interpreter and capture settings.
 
 ```sh
 # Reference revision

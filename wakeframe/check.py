@@ -14,25 +14,31 @@ INCREASES = {"max_increase_ms": "max_lag_ms", "p99_increase_ms": "p99_ms"}
 LABELS = {**METRICS, **{k: f"{METRICS[v]} increase" for k, v in INCREASES.items()}}
 
 
+def _limit(key, raw):
+    option = "--" + key.replace("_", "-")
+    signed = key in INCREASES
+    kind = "finite" if signed else "finite, nonnegative"
+    try:
+        value = float(raw)
+        precise = Decimal(raw)
+    except (ValueError, InvalidOperation):
+        raise ValueError(f"{option} requires {kind} milliseconds") from None
+    if not math.isfinite(value) or (not signed and precise < 0):
+        raise ValueError(f"{option} requires {kind} milliseconds")
+    if precise != Decimal(str(value)):
+        raise ValueError(f"{option} loses precision, use fewer digits")
+    return value
+
+
 def _limits(args):
     limits = {}
     for key in LABELS:
         raw = getattr(args, key)
         if raw is None:
             continue
-        option = "--" + key.replace("_", "-")
-        signed = key in INCREASES
-        kind = "finite" if signed else "finite, nonnegative"
-        try:
-            value = float(raw)
-            precise = Decimal(raw)
-        except (ValueError, InvalidOperation):
-            raise ValueError(f"{option} requires {kind} milliseconds") from None
-        if not math.isfinite(value) or (not signed and precise < 0):
-            raise ValueError(f"{option} requires {kind} milliseconds")
-        if precise != Decimal(str(value)):
-            raise ValueError(f"{option} loses precision, use fewer digits")
-        if signed and args.baseline is None:
+        value = _limit(key, raw)
+        if key in INCREASES and args.baseline is None:
+            option = "--" + key.replace("_", "-")
             raise ValueError(f"{option} requires --baseline")
         limits[key] = value
     if not limits:
@@ -156,15 +162,19 @@ def _observed(row, key):
     return row[key]
 
 
+def _check_settings(index, run, reference):
+    for key in ("name", "interval_ms", "probes_only", "sample_ms"):
+        if run.get(key) != reference.get(key):
+            raise ValueError(f"run {index}: baseline {key} differs")
+    if "loop_impl" in run and "loop_impl" in reference:
+        if run["loop_impl"] != reference["loop_impl"]:
+            raise ValueError(f"run {index}: baseline loop_impl differs")
+
+
 def _compare(index, run, reference, limits):
     baseline = None
     if reference is not None:
-        for key in ("name", "interval_ms", "probes_only", "sample_ms"):
-            if run.get(key) != reference.get(key):
-                raise ValueError(f"run {index}: baseline {key} differs")
-        if "loop_impl" in run and "loop_impl" in reference:
-            if run["loop_impl"] != reference["loop_impl"]:
-                raise ValueError(f"run {index}: baseline loop_impl differs")
+        _check_settings(index, run, reference)
         baseline, old_sites = _measure(reference, limits)
     result, sites = _measure(run, limits, baseline)
     result["name"] = run["name"]

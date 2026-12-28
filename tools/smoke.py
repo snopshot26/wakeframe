@@ -27,3 +27,23 @@ with tempfile.TemporaryDirectory() as tmp:
         [*cli, "export", "sample.json", "--trace", "trace.json"], cwd=root, check=True
     )
     assert json.loads((root / "trace.json").read_bytes())["traceEvents"]
+    workload = root / "worker.py"
+    workload.write_text(
+        "import asyncio\nasyncio.run(asyncio.sleep(0.12))\n", encoding="utf-8"
+    )
+    pairs = ["baseline,current"]
+    for i in range(6):
+        names = [f"baseline{i}.json", f"current{i}.json"]
+        for name in names:
+            subprocess.run(
+                [*cli, "run", "--probes-only", "--json", name, "worker.py"],
+                cwd=root,
+                check=True,
+            )
+        pairs.append(",".join(names))
+    (root / "pairs.csv").write_text("\n".join(pairs), encoding="utf-8")
+    result = subprocess.check_output(
+        [*cli, "series", "pairs.csv", "--max-increase-ms", "60000", "--json"], cwd=root
+    )
+    summary = json.loads(result)
+    assert summary["pair_count"] == 6 and summary["status"] == "pass"

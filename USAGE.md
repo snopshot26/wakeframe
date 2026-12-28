@@ -249,6 +249,73 @@ run is already unreliable.
 A hundred probes is the minimum for reporting p99. The tail may still vary.
 Repeat representative workloads on a quiet machine before setting budgets.
 
+## Compare repeated trials in CI
+
+Use `series` to decide whether a typical paired change meets a budget.
+Specify one metric exactly once. Syntax errors such as missing, repeated or
+conflicting flags exit 2 with usage on stderr even with `--json`.
+Positive changes mean slower, and a negative
+budget requires improvement.
+
+```sh
+wakeframe series pairs.csv --max-increase-ms 2
+wakeframe series pairs.csv --p99-increase-ms 0 --json > comparison.json
+```
+
+Record 6 to 1,000 independent trials. Within each trial run both versions
+under matched conditions, randomizing which goes first. Hold the workload,
+duration, warm-up and environment steady. Decide the number of trials in
+advance and include all of them. Repeatedly testing until a pass or sharing
+a baseline across trials undermines the confidence guarantee.
+
+List one pair per row in a UTF-8 CSV. Both paths are relative to the CSV.
+
+```csv
+baseline,current
+before/1.json,after/1.json
+before/2.json,after/2.json
+before/3.json,after/3.json
+before/4.json,after/4.json
+before/5.json,after/5.json
+before/6.json,after/6.json
+```
+
+Every recording must contain the same set of unique, nonblank run names.
+Order may vary. For each name, probe interval, tracing mode, sampling interval
+and all known loop classes must match across the series. Missing legacy
+loop metadata gives a warning. Reusing a file, link or byte-identical copy
+is invalid. Distinct files alone cannot establish independence.
+
+For each name, subtract the baseline metric from the current metric in each
+pair. Each pair has equal weight. The estimate is the median of these
+differences, averaging the two middle values for even counts. For independent,
+identically distributed paired changes, the two-sided distribution-free
+interval covers their population median with at least 95% confidence per
+name. There is no adjustment for multiple names. For `n` pairs, take the
+largest rank `k` with `P(Binomial(n, 0.5) < k) ≤ 0.025`. The endpoints are
+the sorted differences at one-based ranks `k` and `n + 1 − k`. With six
+pairs this spans the minimum through maximum (96.875% coverage). With nine
+it spans the second smallest through second largest. Ties can make coverage
+more conservative.
+
+| Exit | Status | Decision |
+| --- | --- | --- |
+| 0 | `pass` | Every upper endpoint is at or below budget. |
+| 1 | `fail` | At least one lower endpoint is above budget. |
+| 2 | `invalid` | A budget, manifest or recording is invalid or incompatible. |
+| 3 | `review` | No run failed and at least one interval crosses the budget or is unavailable. |
+
+Invalid input takes priority. A run needs at least one completed probe on
+each side, or 100 for p99. Dropped probes, insufficient probes or a pending
+delay already greater than that recording's own measured metric make the
+interval unavailable for the affected name. No pair is silently discarded.
+
+With `--json`, read `status`, `metric`, `budget_ms`, `pair_count`, nominal
+`coverage` as a fraction and `runs`. Each run includes `name`, `status`,
+`median_ms`, `lower_ms`, `upper_ms` and `pairs` in CSV order. Each pair gives
+`baseline_ms`, `current_ms`, `delta_ms`, `reasons` and `warnings`.
+Unavailable values are `null`. Invalid inputs give `status` and `error`.
+
 ## Capture a specific operation
 
 ```python
