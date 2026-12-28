@@ -1,20 +1,67 @@
 # Wakeframe
 
-**Your asyncio service froze for 300 ms. Every callback took about 3 ms. Which line filled the queue?**
+**An asyncio request took 70 ms. Which line kept the handler waiting?**
 
-Wakeframe records the tasks and callbacks that ran while an event-loop probe was waiting. Open a spike to see how much time each scheduling site occupied, including work from tasks the waiting coroutine never called.
+Wakeframe shows which callbacks ran while an event-loop probe was waiting and where they were scheduled. In this local HTTP experiment, a single line queued 32 jobs ahead of a ready handler. With profiling off, submitting two at a time cut client p95 by **39.62%** and raised server CPU time by **28.12%** (median paired changes).
 
-[**Inspect a recorded slowdown**](https://snopshot26.github.io/wakeframe/) · [Capture your script](USAGE.md#try-it-locally) · [CI checks](USAGE.md#check-a-recording-in-ci) · [Python API](USAGE.md#capture-a-specific-operation)
+[Try your script](#record-a-program) · [CI checks](USAGE.md#check-a-recording-in-ci) · [Python API](USAGE.md#capture-a-specific-operation) · [Open the Storm demo](https://snopshot26.github.io/wakeframe/)
 
-[![Two runs of the same work. One long queue delays a probe by 328 ms, four workers by 38 ms.](assets/queue.gif)](https://snopshot26.github.io/wakeframe/)
+## Find the line in a saved HTTP request
 
-## Can an import job keep the service responsive?
+This is a controlled replay with a real [aiohttp handler](benchmarks/service/README.md), artificial traffic and deliberate blocking waits. The [lab recordings](benchmarks/service/results/README.md) contain no customer data.
 
-[**Explore a replay of 2,964,624 NYC taxi pickups**](https://snopshot26.github.io/wakeframe/pickup.html) · [All 64 runs and reproduction steps](benchmarks/)
+From the **development checkout** root, use CPython 3.12 and a POSIX shell. No installation, server or network access is needed. The [benchmark files](benchmarks/service/) ship with the source. To use a wheel built from this checkout, copy `benchmarks/service/` into a fresh directory under the same relative path and run there.
 
-The same 46,323 callbacks produced the same pickup counts. Enqueuing them all at once gave a median peak delay of **589.38 ms**. Yielding every 64 callbacks brought it to **3.83 ms** in this replay. The producer controls that difference. Full tracing has a separate cost, measured against both probes and an uninstrumented loop.
+Choose fresh output paths. The first command verifies and unpacks the recordings. The second builds a standalone report for the case called `dune`.
 
-The viewer now rescales the visible time window and preserves spikes when multiple probes share a pixel. Use the arrow controls to inspect individual probes on small screens. Run from this checkout for the updated viewer and capture code.
+```sh
+python benchmarks/service/results/verify.py --keep replay > observed.csv
+python -c "import json, pathlib, wakeframe
+trace = pathlib.Path('replay/diagnosis/full/dune/0001-a/trace.json')
+wakeframe.write_report(json.loads(trace.read_bytes()), html_path='dune.html')"
+```
+
+1. Open `dune.html` locally and choose **Peak**. The probe due at **355 ms** waited **66.07 ms**. Its timer fired 65.47 ms late and the continuation waited another 0.61 ms.
+2. Under **Scheduling sites**, choose **Selected probe**. The top row is [`workload.py:125` in the recorded revision](https://github.com/snopshot26/wakeframe/blob/03e244d7b607846e2e97fae23d0d76dd4423fd8b/benchmarks/service/workload.py#L125). Expand **Callback fragments in execution order**. You should find 32 `run_job` fragments from that line occupying **63.96 ms** in total. Stripes mark **1.01 ms** of unattributed time.
+3. [Check request `r0015` independently](benchmarks/service/results/queue/README.md#follow-a-single-request). The client measured **70.45 ms** from the scheduled send. The handler waited **65.18–65.20 ms** after its Future became ready. Three requests were in flight during the peak. The probe alone cannot tie a callback to a request.
+
+In separate runs, **asyncio debug** logged zero slow callbacks at 100 ms and four at 10 ms across 24 bursts. The 10 ms threshold caught all 24 single long callbacks in a [control case](benchmarks/service/results/README.md#what-a-reviewer-could-tell-before-seeing-the-handler). A per-callback threshold can miss the time spent behind many short jobs.
+
+## Did the client benefit?
+
+The original loop called `call_soon` for every job before waking the handler. The [patch](benchmarks/service/results/queue/README.md#change-the-scheduling-policy) keeps the backlog in a FIFO and submits at most two jobs across all requests. [The scheduling call is now on line 132](benchmarks/service/workload.py#L132). Only use this approach if the response can safely precede job completion. The private queue can still grow without bound.
+
+Replay the client receipts and check the repeated probe measurements separately.
+
+```sh
+python benchmarks/service/queue_effect.py --keep queue-data
+python -m wakeframe series queue-data/probes-confirm/probes-confirm/pairs.csv --max-increase-ms 0
+```
+
+| Eight alternating pairs per series | Client p95, all → two at a time | Median paired reduction | JSON verdict |
+| --- | ---: | ---: | --- |
+| Profiler off, primary result | 60.545 → 36.558 ms | 39.62% (29.92–45.57%) | `off` → `met` |
+| Probes only, first attempt | One run returned 79/120 | No decision | `probes-only` → `incomplete` |
+| Probes only, full repeat | 59.891 → 36.208 ms | 39.42% (31.40–46.37%) | `probes-confirm` → `met` |
+
+The client scheduled 120 requests at 40/s after warm-up and timed each reply from its scheduled send. Every unprofiled run returned all 120 correct replies and finished 896 jobs including warm-up. Median paired throughput rose 1.16%. The table shows medians of run p95s and the range of within-pair reductions on one shared host.
+
+Expect `PASS` and a median change of **−46.965495 ms** from `series`. This compares peak probe lag on the repeat. The first attempt returns `REVIEW` (exit 3). [Try the hard limit and both series](benchmarks/service/results/queue/README.md#replay-fixed-records-in-ci) or [collect fresh pairs](benchmarks/service/results/queue/README.md#collect-a-new-series-separately).
+
+[Download the diagnostic recordings](https://raw.githubusercontent.com/snopshot26/wakeframe/3512951f4b8119e497ab3740a097469edfc352a9/benchmarks/service/results/diagnosis.tar.xz) · [Unprofiled receipts](https://raw.githubusercontent.com/snopshot26/wakeframe/0acc88b93cf606f101112988ed984fc242650159/benchmarks/service/results/queue/off.tar.xz) · [All 48 runs](benchmarks/service/results/queue/runs.csv) · [Methods](benchmarks/service/results/queue/README.md) · [Checksums](benchmarks/service/results/queue/checksums.json)
+
+## Record a program
+
+Use standard CPython 3.11–3.14. Run from the checkout, or install it in an active virtual environment with `python -m pip install .` for the `wakeframe` command. Replace `your_script.py` with a trusted script that calls `asyncio.run()` or `asyncio.Runner.run()`. For a long-running service, [capture a specific operation](USAGE.md#capture-a-specific-operation).
+
+```sh
+python -m wakeframe run --probes-only --html timing.html --json timing.json your_script.py
+python -m wakeframe run --html run.html --json run.json your_script.py
+```
+
+Start with timing alone under reproducible load. If client delays coincide with late probes, repeat with the second command on a standard CPython loop. Open `run.html` and follow **Peak** to the scheduling line. Add [`--sample-ms 5`](USAGE.md#inspect-the-running-code) before the script to look for a blocking call. Sampling can miss short calls. Review names and stacks before sharing.
+
+If probes stay quiet, check dependency and application timestamps by request ID. A slow client can be waiting on a peer. Leave gaps unexplained when clocks or IDs are ambiguous. Test changes with profiling off, checking response contents, errors and completed work under the same offered load.
 
 ## Pick a capture mode
 
@@ -41,6 +88,10 @@ Each pair contributes one change in peak lag, **thread minus inline**. The comma
 
 ## Find the line in a minute
 
+[![Two runs of the same work. One long queue delays a probe by 328 ms, four workers by 38 ms.](assets/queue.gif)](https://snopshot26.github.io/wakeframe/)
+
+Run `python -m wakeframe demo --html demo.html --json demo.json` to make your own recording, or try the saved example.
+
 1. Open **Storm** in the [offline report viewer](https://snopshot26.github.io/wakeframe/). Select the tallest spike.
 2. In **Scheduling sites**, find `tiny_job` and follow its origin to [demo.py](wakeframe/demo.py#L14). That line schedules a hundred tasks at once.
 3. Switch to **Four workers**. The same number of jobs share four workers that yield between jobs. See how the largest delay and the list of neighbours change.
@@ -66,7 +117,7 @@ The export runs offline. Review file names, callback names and sampled stacks be
 
 ## Stop a slowdown before it ships
 
-[Download the wheel](https://github.com/snopshot26/wakeframe/releases/latest) for CPython 3.11–3.14. Install it with `python -m pip install ./wakeframe-0.7.0-py3-none-any.whl`. Record the same workload on the reference revision and on the candidate. Use the same script name, loop, interpreter and capture settings.
+For the [v0.7.0 release](https://github.com/snopshot26/wakeframe/releases/tag/v0.7.0), download its wheel and install it with `python -m pip install ./wakeframe-0.7.0-py3-none-any.whl`. Record the same workload on the reference revision and on the candidate. Use the same script name, loop, interpreter and capture settings.
 
 ```sh
 # Reference revision
@@ -102,18 +153,13 @@ python -m wakeframe check thread.json --max-lag-ms 100 --p99-ms 50 --baseline in
 
 [Use the checker in CI](USAGE.md#check-a-recording-in-ci). Each run must pass independently. If a pending probe already exceeds a limit when recording ends, the check flags incomplete evidence. It never assigns a made-up finish time.
 
-## Record a program
+## Can an import job keep the service responsive?
 
-Use standard CPython 3.11–3.14. From this checkout, run the following with no runtime dependencies.
+[**Explore a replay of 2,964,624 NYC taxi pickups**](https://snopshot26.github.io/wakeframe/pickup.html) · [All 64 runs and reproduction steps](benchmarks/)
 
-```sh
-python -m wakeframe demo --html demo.html --json demo.json
-python -m wakeframe run --html run.html --json run.json your_script.py
-```
+The same 46,323 callbacks produced the same pickup counts. Enqueuing them all at once gave a median peak delay of **589.38 ms**. Yielding every 64 callbacks brought it to **3.83 ms** in this replay. The producer controls that difference. Full tracing has a separate cost, measured against both probes and an uninstrumented loop.
 
-Open `run.html` directly, or import multiple JSON files in the viewer to compare captures locally. Use `python -m pip install .` to install the `wakeframe` command. The target runs normally in your process. Only run trusted code. Reports include file basenames and callback names.
-
-If the scheduling site only shows where a task started, add [`--sample-ms 5`](USAGE.md#inspect-the-running-code) before the script to inspect the loop thread’s Python stack during delays. Sampling is optional and can miss short calls.
+The viewer now rescales the visible time window and preserves spikes when multiple probes share a pixel. Use the arrow controls to inspect individual probes on small screens. Run from this checkout for the updated viewer and capture code.
 
 ## Why two clocks matter
 

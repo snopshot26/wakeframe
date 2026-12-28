@@ -6,7 +6,62 @@
 
 ## Follow a single request
 
-In the [burst trace](../diagnosis.csv), the most delayed probe was due at 355 ms. Its timer ran 65.47 ms late and its continuation took another 0.61 ms. One scheduling site contributed 32 short callback fragments. A single slow callback cannot explain that profile.
+After the [README replay](../../../../README.md#find-the-line-in-a-saved-http-request), use this command from the checkout root in a POSIX shell. The client and server recorded separate timestamps for request `r0015` in the same capture. Compute each duration on its own clock.
+
+```sh
+python - <<'PY'
+import json
+from pathlib import Path
+
+case = Path("replay/diagnosis/full/dune/0001-a")
+data = json.loads((case / "receipt.json").read_bytes())
+client, = (r for r in data["receipts"] if r["id"] == "r0015")
+handler, = (r for r in data["server"]["handlers"] if r["id"] == "r0015")
+print("Client, ms", (client["finish_ns"] - client["scheduled_ns"]) / 1e6)
+for mark in ("ready_ns", "ready_before_ns"):
+    print("Ready to resume, ms", (handler["resume_ns"] - handler[mark]) / 1e6)
+PY
+```
+
+Expect **70.450046 ms** at the client and **65.183674–65.203368 ms** from Future readiness to resumption. Two clock reads bracket `set_result`. The interval starts inside that bracket. It says nothing about when bytes arrived at a socket. Use the [clock bounds](../../README.md#separate-dependency-waits-from-local-work) before comparing the handler with the trace.
+
+Try a 20 ms limit on the neighboring probe. This example deliberately returns **exit 1**.
+
+```sh
+python -m wakeframe check replay/diagnosis/full/dune/0001-a/trace.json --max-lag-ms 20
+```
+
+Look for `EXCEEDED`, `worst completed wait at 355 ms, uncovered 1.01 ms` and `scheduled at 'workload.py:125': 63.96 ms`. The probe timer fired 65.47 ms late and its continuation took another 0.61 ms. That continuation belongs to the probe. The handler's own wait comes from the two measurements above.
+
+## Change the scheduling policy
+
+At [the recorded line](https://github.com/snopshot26/wakeframe/blob/03e244d7b607846e2e97fae23d0d76dd4423fd8b/benchmarks/service/workload.py#L125), the handler submitted every job before waking its waiter. Here is the change inside `Work.release` from the [experiment patch](https://github.com/snopshot26/wakeframe/commit/0acc88b93cf606f101112988ed984fc242650159). Both versions are available in this checkout through `--compare-queue`. No patching is needed.
+
+```diff
+-        loop = asyncio.get_running_loop()
+-        for job in job_ids(event["id"], self.config):
+-            self.pending += 1
++        jobs = job_ids(event["id"], self.config)
++        if jobs:
++            self.waiting.extend(jobs)
++            self.pending += len(jobs)
+             self.drained.clear()
+-            loop.call_soon(self.run_job, job)
++            self.submit()
+```
+
+[`submit`](../../workload.py#L126-L134) subtracts the number still waiting in the private FIFO from the total pending. Under the bounded policy it fills only the two available slots. [Each job completion](../../workload.py#L115-L124) frees a slot and calls `submit` again if work remains.
+
+To apply the complete change to a scratch copy, run this optional check at the root of a Git checkout with both revisions and the `patch` utility available. A silent `cmp` confirms that the result matches the measured implementation.
+
+```sh
+scratch=$(mktemp -d)
+file=benchmarks/service/workload.py
+git show "03e244d:$file" > "$scratch/workload.py"
+git diff 03e244d 0acc88b -- "$file" > "$scratch/queue.patch"
+patch "$scratch/workload.py" < "$scratch/queue.patch"
+git show "0acc88b:$file" | cmp - "$scratch/workload.py"
+```
 
 Every fifth request has 32 background jobs. Each models 1.5 ms of synchronous work. The response body is computed by the same aiohttp handler in both arms.
 
@@ -83,9 +138,10 @@ python -m wakeframe series "$first/pairs.csv" --max-increase-ms 0     # 3 review
 
 ## Collect a new series separately
 
-For a fresh experiment install the [optional dependencies and example](../../README.md#check-the-handler), then replace `EXAMPLE` with its path. Keep the CPU affinity appropriate for your host.
+For the aiohttp experiment, install the [optional dependencies and example](../../README.md#check-the-handler) and replace `EXAMPLE` with its absolute path. Return to the checkout root in the same environment. For a standard library control, omit `--example EXAMPLE` from both commands. Keep the two experiments separate.
 
 ```sh
+export PYTHONPATH="$PWD"
 python benchmarks/service/lab.py collect baseline-run --scenario burst --mode off --compare-queue --pairs 8 --example EXAMPLE
 python benchmarks/service/lab.py collect diagnostic-run --scenario burst --mode probes-only --compare-queue --pairs 8 --example EXAMPLE
 ```
