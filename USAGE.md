@@ -186,6 +186,9 @@ wakeframe run --interval-ms 10 --sample-ms 5 --json current.json workload.py &&
 Choose any combination of the four limits below. All values are in
 milliseconds and must be finite. Use decimals that round-trip through a
 Python float. Wakeframe rejects limits that would silently lose precision.
+You can combine different limits. Supply each limit and `--baseline` at most
+once. A duplicate is a command syntax error (exit 2, usage on stderr, no
+JSON output). Check for repeated options when a CI job adds its own flags.
 
 | Limit | What each run must meet |
 | --- | --- |

@@ -12,10 +12,10 @@ from .demo import demo
 from .output import same_file, write_report
 
 
-class _SingleLimit(argparse.Action):
+class _Once(argparse.Action):
     def __call__(self, parser, namespace, values, option_string=None):
         if getattr(namespace, self.dest) is not None:
-            raise argparse.ArgumentError(self, "specify this limit only once")
+            raise argparse.ArgumentError(self, "specify this option only once")
         setattr(namespace, self.dest, values)
 
 
@@ -106,14 +106,22 @@ def main(argv=None):
         allow_abbrev=False,
     )
     sub.add_argument("capture", type=Path, help="saved version 1 recording (JSON)")
-    sub.add_argument("--max-lag-ms", metavar="N", help="maximum permitted probe lag")
     sub.add_argument(
-        "--p99-ms", metavar="N", help="nearest-rank p99 limit (100+ probes)"
+        "--max-lag-ms", action=_Once, metavar="N", help="maximum permitted probe lag"
     )
-    sub.add_argument("--baseline", type=Path, help="matching recording for comparisons")
+    sub.add_argument(
+        "--p99-ms",
+        action=_Once,
+        metavar="N",
+        help="nearest-rank p99 limit (100+ probes)",
+    )
+    sub.add_argument(
+        "--baseline", action=_Once, type=Path, help="matching recording for comparisons"
+    )
     for metric in ("max", "p99"):
         sub.add_argument(
             f"--{metric}-increase-ms",
+            action=_Once,
             metavar="N",
             help=f"largest allowed {metric} change (current minus baseline, may be negative, requires --baseline)",
         )
@@ -135,13 +143,13 @@ def main(argv=None):
     metric = sub.add_mutually_exclusive_group(required=True)
     metric.add_argument(
         "--max-increase-ms",
-        action=_SingleLimit,
+        action=_Once,
         metavar="N",
         help="largest allowed median peak lag change (current minus baseline, may be negative)",
     )
     metric.add_argument(
         "--p99-increase-ms",
-        action=_SingleLimit,
+        action=_Once,
         metavar="N",
         help="largest allowed median p99 change (100+ probes per run, may be negative)",
     )

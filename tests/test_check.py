@@ -259,6 +259,38 @@ class CheckTests(unittest.TestCase):
         self.assertIn("max increase exceeded: -4.0 > -5.0 ms", text)
         self.assertIn("p99 increase exceeded", text)
 
+    def test_repeated_limits_and_baselines_cannot_override_a_failure(self):
+        self.save(run_of(*([66] * 100)))
+        self.save(run_of(*([0] * 100)), baseline=True)
+        for flag in (
+            "--max-lag-ms",
+            "--p99-ms",
+            "--max-increase-ms",
+            "--p99-increase-ms",
+        ):
+            args = ["--baseline", str(self.baseline)] if "increase" in flag else []
+            self.invoke(1, *args, flag, "20")
+            self.invoke(0, *args, flag, "100")
+            for first in ("20", "100", "invalid"):
+                with self.subTest(flag=flag, first=first):
+                    self.reject_duplicate(*args, flag, first, f"{flag}=100")
+        self.reject_duplicate(
+            "--baseline",
+            str(self.baseline),
+            "--max-increase-ms",
+            "20",
+            f"--baseline={self.file}",
+        )
+
+    def reject_duplicate(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            with self.assertRaises(SystemExit) as exc:
+                main(["check", str(self.file), *args, "--json"])
+        self.assertEqual(exc.exception.code, 2)
+        self.assertEqual(out.getvalue(), "")
+        self.assertIn("only once", err.getvalue())
+
     def test_change_limits_require_valid_baseline_and_numbers(self):
         self.save(run_of(1))
         for key in ("--max-increase-ms", "--p99-increase-ms"):
