@@ -81,10 +81,25 @@ aside{background:linear-gradient(145deg,#182532,var(--panel) 72%)}
 aside .row{margin:8px 0}
 hr{border:0;border-top:1px solid var(--rule);margin:15px 0}
 aside .actions button{padding:6px 10px}
+#phases{margin-top:9px}
+#phaseTimes{display:flex;flex-wrap:wrap;gap:4px 20px;margin-bottom:4px}
+#phaseTimes span:first-of-type{color:var(--timer)}
+#phaseTimes span+span{color:var(--resume)}
 #strip{width:100%;display:block;height:42px;margin:17px 0 8px;background:repeating-linear-gradient(135deg,#25313d 0 3px,#1b2631 3px 6px);border-radius:5px}
+#coverage{color:#ebf1f7}
+#limits{margin-top:6px;max-width:100ch}
+#fragments{margin:8px 0 0}
+#fragments summary{padding:12px 0;color:var(--mint)}
+#order{max-height:300px;overflow:auto;margin:0;padding:0;list-style:none}
+#order li{padding:8px 0;border-top:1px solid var(--rule)}
+#order b{color:#ebf1f7}
+#rerun{margin:16px 0;overflow-wrap:anywhere}
+#rerun p{margin-top:8px;max-width:100ch}
+#rerun code{color:var(--mint)}
+#command{display:block;background:var(--bg);padding:10px 12px;border-radius:6px;user-select:all}
 #stacks{margin-top:18px;border-top:1px solid var(--rule);padding-top:14px}
 #hits{max-height:240px;overflow:auto;color:var(--mint);margin-top:8px}
-#sites{margin-top:15px;max-height:330px;overflow:auto}
+#sites:not(:empty){margin-top:15px;max-height:330px;overflow:auto}
 .site{display:grid;align-items:center;grid-template-columns:2fr 3fr 1fr 1fr 1fr;gap:14px;padding:11px 0;border-top:1px solid var(--rule);overflow-wrap:anywhere}
 .site>*:nth-child(n+3){text-align:right}
 .site b{color:var(--mint)}
@@ -101,7 +116,7 @@ footer{padding:16px 0 26px;border-top:1px solid var(--rule)}
 }
 @media(max-width:900px){
   .grid{grid-template-columns:minmax(0,1fr)}
-  .actions button,#compare button,#sites button{min-width:44px;min-height:44px}
+  .actions button,#compare button,#sites button,#order button{min-width:44px;min-height:44px}
   .site{grid-template-columns:2fr 3fr 1fr minmax(85px,1fr) 1fr}
 }
 @media(max-width:600px){
@@ -157,6 +172,12 @@ footer{padding:16px 0 26px;border-top:1px solid var(--rule)}
 </div>
 </div>
 <p id="warn" role="status"></p>
+<section id="rerun" hidden>
+<h2>Record scheduling sites</h2>
+<p>This timing-only run has no callback history. Repeat the same workload and probe interval on a standard CPython 3.11–3.14 asyncio loop with unmodified hooks. Omit <code>--probes-only</code> or set <code>probes_only=False</code>.</p>
+<p><code id="command"></code></p>
+<p>Replace <code>service.py</code> with your script and use a fresh output path. Tracing can change timings. Keep uvloop runs timing-only and measure client latency separately.</p>
+</section>
 <div id="analysis">
 <div class="grid">
 <section>
@@ -165,6 +186,11 @@ footer{padding:16px 0 26px;border-top:1px solid var(--rule)}
 <div class="key"><span>Timer lag</span><span>Continuation lag</span></div>
 <canvas id="plot" aria-label="Delay by deadline in milliseconds. Use the probe controls to inspect individual values."></canvas>
 <p id="hint" class="mono"></p>
+<div id="phases">
+<div id="phaseTimes" class="mono" aria-live="polite"></div>
+<p>The timer queues a callback. Its wait in the ready queue approximates task resumption. Queue depth is unknown.</p>
+<p id="early" hidden>The timer fired early. Coverage starts at the deadline.</p>
+</div>
 </section>
 <aside>
 <div class="row"><strong id="probe"></strong><div class="actions"><button id="prev" aria-label="Previous probe">←</button><button id="next" aria-label="Next probe">→</button></div></div>
@@ -174,8 +200,14 @@ footer{padding:16px 0 26px;border-top:1px solid var(--rule)}
 <section>
 <div class="row"><h2>Scheduling sites</h2><div class="actions" id="scope"><button id="single">Selected probe</button><button id="all">Whole run</button></div></div>
 <canvas id="strip" aria-label="Recorded spans in chronological order. Stripes indicate gaps."></canvas>
-<p id="coverage"></p>
-<div id="sites"></div>
+<p id="coverage" aria-live="polite"></p>
+<p id="limits"></p>
+<div id="sites" role="region" aria-label="Sites ranked by callback overlap" tabindex="0"></div>
+<details id="fragments" hidden>
+<summary>Callback fragments in execution order</summary>
+<p>Times are relative to capture start. Fragments stop at the edges of the wait. A callback may have started earlier or ended later.</p>
+<ol id="order" class="mono" tabindex="0" aria-label="Recorded fragments"></ol>
+</details>
 <div id="stacks" hidden>
 <h2>Sampled loop stacks</h2>
 <p id="sampling"></p>
@@ -185,9 +217,9 @@ footer{padding:16px 0 26px;border-top:1px solid var(--rule)}
 </div>
 <details>
 <summary>How to read this capture</summary>
-<p>All times are in milliseconds. Each bar starts at the planned deadline and spans the wait to resumption. Height shows total delay. Timer lag measures late firing. Continuation lag measures the wait from firing to the next ready-queue callback, a proxy for task resumption. Early firing can make this interval longer than the delay shown.</p>
+<p>All times are in milliseconds. Each bar starts at the planned deadline and spans the wait to resumption. Height shows total delay. Timer lag measures late firing. When the timer fires it adds a continuation to the ready queue. Continuation lag measures the time until that callback runs, a proxy for task resumption. Early firing can make this interval longer than the delay shown.</p>
 <p>P50, P95 and P99 use the nearest rank over retained probes. P99 needs at least 100 completed probes. A single long pause may affect only the peak. Missed ticks are skipped. The peak is the longest delay. Use + to zoom around a selected probe and Fit to see the full run. The height scale follows the largest visible delay. When several deadlines share a pixel, the longest delay is shown. Use the arrows to inspect every probe.</p>
-<p>Scheduling sites show where callbacks were scheduled. Occupancy counts elapsed time overlapping probe waits, including blocking. Overlap alone does not prove cause. Stripes mark gaps in coverage, including unobserved work. Whole run joins the probe waits in order, omitting time between them.</p>
+<p>A site is the first visible scheduling line outside asyncio. A task can keep its first observed site across wakeups. Occupancy counts elapsed time overlapping probe waits, including blocking and preemption. Stripes mark gaps in coverage, including unobserved work. Whole run joins the probe waits in order, omitting time between them.</p>
 <p>Optional stack samples show the innermost Python line first, followed by its callers. Counts represent snapshots during probe waits. Short operations and code holding the GIL can be missed. Sampling cannot establish elapsed time or causality.</p>
 <p>To compare runs, select a row, set it as the reference and select another. Changes use the longest completed wait in each run, regardless of the timeline selection. Matching file basenames and line numbers can refer to different code across builds. Review the input and recording settings. Use wakeframe check for CI validation.</p>
 <p>Choose one or more Wakeframe version 1 JSON files together to compare runs. An invalid file leaves the current selection in place. Partial captures show retained data only and cannot be compared. Reset restores the embedded capture. Data stays in this page.</p>
@@ -413,6 +445,7 @@ function show(input,files=[]) {
   $('count').textContent = runs.length ? count(runs.length)+' run'+(runs.length===1?'':'s')+' · milliseconds' : 'No runs in this capture';
   $('table').hidden = !runs.length;
   $('analysis').hidden = true;
+  $('rerun').hidden = true;
   $('warn').textContent = runs.length ? '' : 'Partial capture. No runs to inspect.';
   rows = [];
   let max = 0;
@@ -466,6 +499,8 @@ function selectRun(i) {
   current = run.probes;
   whole = false;
   $('warn').textContent = rows[i].warning;
+  $('rerun').hidden = !run.probes_only;
+  $('command').textContent = 'python -m wakeframe run --interval-ms '+run.interval_ms+' --html diagnostic.html service.py';
   $('analysis').hidden = !current.length;
   if (!current.length) return;
   topIndex = current.reduce((best,p,j)=>p.lag_ms>current[best].lag_ms?j:best,0);
@@ -473,6 +508,17 @@ function selectRun(i) {
   start = 0;
   end = duration;
   pick(topIndex);
+}
+// A span can straddle the timer in an imported capture. Split only its
+// occupancy. The fragment list and site counts keep the original span.
+function phaseOverlap(p) {
+  let before=0, after=0;
+  for (const s of p.spans) {
+    const split=Math.max(s.start_ms,Math.min(p.fired_ms,s.end_ms));
+    before+=split-s.start_ms;
+    after+=s.end_ms-split;
+  }
+  return {before,after};
 }
 function pick(i) {
   index = i;
@@ -496,8 +542,15 @@ function pick(i) {
   };
   $('reading').replaceChildren(big,track,line('Timer lag',p.timer_lag_ms,'dot'),line('Continuation lag',p.resume_lag_ms,'dot next'),
     make('hr',''),line('Deadline',p.deadline_ms),line('Timer fired',p.fired_ms),line('Resumed',p.resumed_ms));
+  $('early').hidden=p.fired_ms>=p.deadline_ms;
+  $('phaseTimes').replaceChildren();
+  if (!run.probes_only) {
+    const {before,after}=phaseOverlap(p);
+    $('phaseTimes').append(make('strong','Probe '+count(i+1)+' callback overlap'),
+      make('span',ms(before)+' before firing'),make('span',ms(after)+' after firing'));
+  }
   draw();
-  if (!whole) sites();
+  if (!whole) sites(true);
 }
 function surface(id) {
   const el = $(id), w=el.clientWidth, h=el.clientHeight;
@@ -621,18 +674,47 @@ function stacks(probes) {
     $('hits').append(make('div',count(n)+' × '+stack));
   }
 }
-function sites() {
+function renderFragments() {
+  const list=$('order');
+  list.replaceChildren();
+  list.scrollTop=0;
+  if ($('fragments').hidden || !$('fragments').open) return;
+  const p=current[index];
+  let cursor=0;
+  function page() {
+    const limit=Math.min(cursor+100,p.spans.length);
+    while (cursor<limit) {
+      const s=p.spans[cursor++];
+      const phase=s.end_ms<=p.fired_ms?'Before firing':s.start_ms>=p.fired_ms?'After firing':'Across firing';
+      const item=make('li','');
+      item.append(make('b',count(cursor)+' · '+s.callback+' · '+s.site),
+        make('div',phase+' · '+s.start_ms+' → '+s.end_ms+' ms · '+ms(s.end_ms-s.start_ms)+' overlap'));
+      list.append(item);
+    }
+    if (cursor<p.spans.length) {
+      const more=make('button','More fragments');
+      const item=make('li','');
+      item.append(more);
+      more.onclick=()=>{item.remove();page();list.focus()};
+      list.append(item);
+    }
+  }
+  page();
+}
+function sites(changed=false) {
   $('single').setAttribute('aria-pressed',!whole);
   $('all').setAttribute('aria-pressed',whole);
   const probes=whole?current:[current[index]];
   stacks(probes);
   const total=probes.reduce((sum,p)=>sum+p.lag_ms,0);
   const gap=probes.reduce((sum,p)=>sum+p.unattributed_ms,0);
+  $('strip').hidden=!total;
   const [ctx,w,h]=surface('strip');
   const groups=new Map();
-  let offset=0;
+  let offset=0, fragments=0;
   const unit=w/(total || 1);
   for(const p of probes){
+    fragments+=p.spans.length;
     for(const s of p.spans){
       const length=s.end_ms-s.start_ms;
       if(!groups.has(s.site)) groups.set(s.site,{site:s.site,names:new Set(),length:0,n:0});
@@ -642,19 +724,30 @@ function sites() {
       group.n++;
       const x=(offset+s.start_ms-p.deadline_ms)*unit;
       ctx.fillStyle=group.n%2?'#4fcab8':'#72e8ce';
-      ctx.fillRect(x,0,Math.max(.5,length*unit-.8),h);
+      ctx.fillRect(x,0,length*unit,h);
     }
     offset+=p.lag_ms;
   }
-  $('coverage').textContent = run.probes_only?'Probes only · Callback recording was disabled.':ms(total)+' delay · '+ms(gap)+' unattributed (striped)';
-  const list=$('sites');
-  list.replaceChildren();
-  if(!groups.size){
-    if(!run.probes_only) list.append(make('p','No recorded callbacks overlap this wait.'));
-    return;
+  const scope=whole?'All completed waits':'Probe '+count(index+1);
+  const detail=run.probes_only?'Callback recording was disabled':
+    count(fragments)+' callback fragment'+(fragments===1?'':'s');
+  const share=total?' ('+Math.min(100,gap/total*100).toFixed(1)+'%, striped)':'';
+  $('coverage').textContent=scope+' · '+ms(total)+' delay · '+detail+' · '+ms(gap)+' unattributed'+share;
+  $('limits').textContent=(fragments
+    ? 'Start at the scheduling line. Overlap cannot identify a blocking line or tie a callback to a request.'
+    : 'Uncovered time does not prove the loop was idle. A request can wait while probes run normally.')+
+    ' External waits can coexist with local work. Check client and handler timings separately.';
+  if (changed) {
+    $('fragments').hidden=whole || !fragments;
+    renderFragments();
+    $('sites').scrollTop=0;
   }
+  const list=$('sites');
+  list.hidden=!groups.size;
+  list.replaceChildren();
+  if(!groups.size) return;
   const head=make('div','','site label');
-  for(const label of ['Site','Callbacks','Spans','Occupancy','Share']) head.append(make('span',label));
+  for(const label of ['Scheduled at','Callbacks','Fragments','Occupancy','Share']) head.append(make('span',label));
   list.append(head);
   const records=Array.from(groups.values()).sort((a,b)=>b.length-a.length);
   let cursor=0;
@@ -669,7 +762,7 @@ function sites() {
     }
     if(cursor<records.length){
       const more=make('button','More sites');
-      more.onclick=()=>{more.remove();page()};
+      more.onclick=()=>{more.remove();page();list.focus()};
       list.append(more);
     }
   }
@@ -678,8 +771,9 @@ function sites() {
 $('plot').onmousemove=e=>hint(nearest(e));
 $('plot').onmouseleave=()=>hint();
 $('plot').onclick=e=>{pick(nearest(e));hint(index)};
-$('single').onclick=()=>{whole=false;sites()};
-$('all').onclick=()=>{whole=true;sites()};
+$('fragments').ontoggle=renderFragments;
+$('single').onclick=()=>{whole=false;sites(true)};
+$('all').onclick=()=>{whole=true;sites(true)};
 $('prev').onclick=()=>pick(index-1);
 $('next').onclick=()=>pick(index+1);
 $('peak').onclick=()=>pick(topIndex);

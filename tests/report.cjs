@@ -6,7 +6,10 @@ const code=html.split("<script>")[1].split("</script>")[0];
 const noop=()=>{};
 const els=new Map();
 function element(){
-  return {classList:{toggle:noop},setAttribute:noop,style:{},append:noop,replaceChildren:noop,clientWidth:450,clientHeight:210,
+  return {classList:{toggle:noop},setAttribute:noop,style:{},children:[],
+    append(...items){this.children.push(...items)},
+    replaceChildren(...items){this.children=items},
+    clientWidth:450,clientHeight:210,
     getContext:()=>new Proxy({},{get:()=>noop})};
 }
 for(const [,id] of html.matchAll(/id="([^"]+)"/g)) els.set(id,element());
@@ -55,6 +58,10 @@ assert.deepEqual(statsForRun,[]);
 api.show(api.parse(fs.readFileSync("benchmarks/pickup.json","utf8")));
 assert.equal(statsForRun[1], 'Callbacks off');
 assert.match(get('coverage').textContent,/disabled/);
+assert(!get('rerun').hidden);
+assert.match(get('command').textContent,/--interval-ms [\d.]+ --html diagnostic.html service.py/);
+assert(get('fragments').hidden);
+assert.equal(get('phaseTimes').children.length,0);
 get('plot').clientWidth=450;
 for(const body of ["{}", "null", "bad", '{"version":1,"runs":[{}]}',JSON.stringify({version:1,runs:[{...first,probes:[{...first.probes[0],lag_ms:-1}]}]})]) assert.throws(()=>api.parse(body));
 const probe = first.probes.reduce((a,b)=>a.lag_ms>b.lag_ms?a:b);
@@ -124,6 +131,46 @@ api.selectRun(1);
 assert(notes.some(x=>x.includes('lacks event loop details')));
 assert.throws(()=>api.parse(JSON.stringify({version:1,runs:[{...first,loop_impl:5}]})));
 const fixture=JSON.parse(fs.readFileSync('tests/fixtures/import.json','utf8'));
+// A fragment crossing timer firing contributes to both phases but counts once.
+const fragment=(start_ms,end_ms,site,callback)=>({start_ms,end_ms,site,callback});
+const windowRun=fields=>api.parse(JSON.stringify({version:1,runs:[{...fixture.run,
+  probes:[{...fixture.probe,spans:[
+    fragment(10,10.125,'a.py:1','job'),
+    fragment(10.25,10.75,'b.py:2','other'),
+    fragment(10.875,11,'a.py:1','job')
+  ],unattributed_ms:.25,...fields}]}]}));
+const labels=el=>el.children.map(x=>x.textContent);
+get('fragments').open=true;
+api.show(windowRun({}));
+assert(get('rerun').hidden);
+assert(!get('fragments').hidden);
+assert(get('early').hidden);
+assert.match(get('coverage').textContent,/Probe 1 .*3 callback fragments .*0.25 ms unattributed \(25.0%, striped\)/);
+assert.deepEqual(labels(get('phaseTimes')).slice(1),['0.38 ms before firing','0.38 ms after firing']);
+assert.deepEqual(labels(get('sites').children[1]),['b.py:2','other','1','0.50 ms','50.0%']);
+assert.deepEqual(labels(get('sites').children[2]),['a.py:1','job','2','0.25 ms','25.0%']);
+assert.deepEqual(get('order').children.map(item=>labels(item)[1].split(' · ')[0]),
+  ['Before firing','Across firing','After firing']);
+get('all').onclick();
+assert(get('fragments').hidden);
+assert.match(get('coverage').textContent,/All completed waits/);
+get('single').onclick();
+assert.equal(get('order').children.length,3);
+api.show(windowRun({fired_ms:9,timer_lag_ms:0,resume_lag_ms:2}));
+assert(!get('early').hidden);
+assert.deepEqual(labels(get('phaseTimes')).slice(1),['0.00 ms before firing','0.75 ms after firing']);
+api.show(windowRun({spans:[],unattributed_ms:1}));
+assert(get('fragments').hidden);
+assert(get('sites').hidden);
+assert.deepEqual(labels(get('phaseTimes')).slice(1),['0.00 ms before firing','0.00 ms after firing']);
+assert.match(get('coverage').textContent,/100.0%/);
+assert.match(get('limits').textContent,/does not prove the loop was idle/);
+assert.equal(get('order').children.length,0);
+api.show(windowRun({spans:[],unattributed_ms:0,fired_ms:9,resumed_ms:9.5,
+  lag_ms:0,timer_lag_ms:0,resume_lag_ms:.5}));
+assert.doesNotMatch(get('coverage').textContent,/%|NaN|Infinity/);
+assert(get('strip').hidden);
+get('fragments').open=false;
 for(const test of fixture.cases) {
   const probes=(test.probes??[{}]).map(p=>({...fixture.probe,...p}));
   const run={...fixture.run,...test.run,probes};
@@ -159,7 +206,7 @@ async function imports() {
   get('pin').onclick();
   api.selectRun(1);
   get('prev').onclick();
-  const state=()=>['probe','caption','refLabel','warn'].map(id=>get(id).textContent);
+  const state=()=>['probe','caption','refLabel','warn','coverage','limits'].map(id=>get(id).textContent);
   const saved=state();
   assert.match(get('refLabel').textContent,/legacy.json/);
   for(const bad of [

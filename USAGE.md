@@ -33,6 +33,34 @@ shutdown or a run with no completed probes prevent a comparison in the
 viewer. Use `wakeframe check` for a timing budget. Loss of callbacks or
 stack samples alone leaves the recorded probe times usable for that check.
 
+## Follow a delay to a scheduling line
+
+Choose **Peak** to inspect the longest completed wait. Select a bar or use
+the previous and next probe buttons to inspect another wait. Tab to a
+button and press Enter or Space to use it from the keyboard.
+
+1. Compare **Timer lag** with **Continuation lag**. The timer fires and
+   queues a callback. Time until that callback runs approximates how long
+   a ready task might wait. It does not measure when a socket or a
+   particular request became ready. Callback overlap before and after
+   firing counts only time from the deadline to resumption.
+2. Under **Scheduling sites**, choose **Selected probe**. Sites are ranked
+   by time inside that wait. In the bundled `examples/storm.json`, select
+   Storm and inspect `demo.py:14`. It queues many `tiny_job` tasks.
+   Expand **Callback fragments in execution order** to distinguish one long
+   overlap from a series of short ones. Each fragment is clipped to the
+   wait. The fragment count cannot establish queue depth.
+3. Check the striped, **unattributed** portion. Gaps can include
+   unobserved work. Even a fully covered peak cannot explain an entire
+   request. A dependency can delay a client while probes run normally,
+   including before a burst of local callbacks. Compare client and handler
+   timings by request ID with aligned clocks before drawing conclusions.
+
+With callback tracing off, **Record scheduling sites** shows a command
+for a separate diagnostic run with the same interval. Use a standard
+CPython loop with unmodified hooks and a fresh output path. Measure any
+change in client latency independently with tracing off.
+
 ## Measure lag without tracing callbacks
 
 For a low-overhead first pass, use `Wakeframe(probes_only=True)` without
