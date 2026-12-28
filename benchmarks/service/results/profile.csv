@@ -1,0 +1,16 @@
+mode,function,calls,inclusive_cpu_ns,trace_complete
+full,_lookup,3534,13281473,True
+full,_origin,2953,36208797,True
+full,_site,1970,16785847,True
+full,_store,3314,11895793,True
+full,observe,2954,68170459,True
+full,report,1,6093632,True
+full,encode,1,4339305,True
+sampling,_lookup,3540,11892213,True
+sampling,_origin,2959,35210004,True
+sampling,_site,1970,16081894,True
+sampling,_snapshot,277,6100104,True
+sampling,_store,3320,11452966,True
+sampling,observe,2960,65678435,True
+sampling,report,1,6334681,True
+sampling,encode,1,5194566,True

@@ -1,0 +1,6 @@
+name,truth,peak_ms,callbacks,job_fragments,unassigned_pct,handler_ms,enter_to_ready_lower_ms,resume_lower_ms,resume_upper_ms,debug100,debug10,reversed_robust
+atlas,upstream,6.058007,0,0,100.0,50.4121,50.0907,0.0134,0.0242,0,1,29
+cedar,mixed,56.875732,38,32,1.28,104.1589,50.1627,54.1057,54.1186,0,1,28
+marble,long,48.176622,6,1,0.57,48.4228,0.0556,48.1362,48.1462,0,24,0
+raven,idle,3.604103,0,0,100.0,0.2563,0.0465,0.012,0.0288,0,0,0
+dune,burst,66.072546,37,32,1.528,56.7387,0.4661,55.9992,56.0201,0,4,0

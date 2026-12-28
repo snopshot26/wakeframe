@@ -1,0 +1,7 @@
+{
+  "capture-full.tar.xz": "2755edc7d4e8a460f410823f659ec2e7ad2673925aad79244c72f00838e24ff9",
+  "capture-probes-only.tar.xz": "35be3e3c551b407f89204fbfccee606c90f1b8406986f0a3f84bf067875dc906",
+  "capture-sampling.tar.xz": "137ac2caab654ab21fa993886942585caf4443b9a3ca50f0de20c9d7cd25bd96",
+  "diagnosis.tar.xz": "2a2467953345e1a6f83fb851b7d1e347f0299d3d173f0c60105eefae5e142035",
+  "registration.tar.xz": "03476aa9704db7c7c11b1ff8e09feda30bb04c355a909f489b32babeca68f825"
+}

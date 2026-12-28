@@ -1,0 +1,40 @@
+--- a/wakeframe/capture.py
++++ b/wakeframe/capture.py
+@@ -81,18 +81,25 @@
+     # registration, including wrappers and direct Handle construction.
+     frame = sys._getframe(3)
+     try:
+-        for _ in range(19):
+-            if frame is None:
+-                break
+-            module = frame.f_globals.get("__name__", "")
+-            # call_soon and _call_soon are both in base_events.
+-            if module != "asyncio.base_events" and not module.startswith("asyncio."):
+-                if module not in (__name__, "wakeframe.__main__") and not (
+-                    module == "__main__"
+-                    and getattr(frame.f_globals.get("__spec__"), "name", "")
+-                    == "wakeframe.__main__"
+-                ):
+-                    return location(frame.f_code.co_filename, frame.f_lineno)
++        left = 19
++        while frame is not None and left:
++            namespace = frame.f_globals
++            module = namespace.get("__name__", "")
++            left -= 1
++            if module == "asyncio.base_events":
++                # call_soon and _call_soon typically have the same globals.
++                frame = frame.f_back
++                if left and frame is not None and frame.f_globals is namespace:
++                    left -= 1
++                    frame = frame.f_back
++                continue
++            if not module.startswith("asyncio.") and module not in (
++                __name__, "wakeframe.__main__"
++            ) and not (
++                module == "__main__"
++                and getattr(namespace.get("__spec__"), "name", "") == "wakeframe.__main__"
++            ):
++                return location(frame.f_code.co_filename, frame.f_lineno)
+             frame = frame.f_back
+         return "unknown"
+     finally:
