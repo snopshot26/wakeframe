@@ -29,7 +29,8 @@ button.primary:hover:enabled{background:#96fbe4}
 :focus-visible{outline:2px solid #fff;outline-offset:2px}
 .actions{gap:7px}
 #status:empty,#warn:empty{display:none}
-#status,#warn{padding-top:14px;color:var(--resume)}
+#status,#warn{padding-top:14px;color:var(--resume);overflow-wrap:anywhere}
+.partial{display:block;color:var(--resume);font-weight:600;margin-bottom:4px}
 .title{margin:24px 0 12px}
 section,aside,.box{min-width:0;background:var(--panel);border:1px solid var(--rule);border-radius:12px}
 .box{max-height:263px;overflow:auto}
@@ -44,11 +45,13 @@ td{border-top:1px solid var(--rule)}
 #runs tr:hover{background:#1c2b37}
 #runs tr.active{background:#132c2e;box-shadow:inset 3px 0 var(--mint);color:var(--mint)}
 #runs button{border:none;background:none;padding:1px 0;font-size:14px;color:inherit;max-width:28vw;white-space:normal;text-align:left;overflow-wrap:anywhere}
-#runs button:before{content:"";display:inline-block;vertical-align:1px;border:1px solid currentColor;border-radius:50%;width:8px;height:8px;margin-right:10px}
+#runs button,.run-file{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+#runs button{position:relative;padding-left:18px}
+#runs button:before{content:"";position:absolute;left:0;top:6px;border:1px solid currentColor;border-radius:50%;width:8px;height:8px}
 .active button:before{background:var(--mint)}
 .meter{height:7px;background:#2a3643;border-radius:2px;overflow:hidden;min-width:60px}
 .meter i{display:block;height:100%;background:var(--timer)}
-.run-file{display:block;overflow-wrap:anywhere;font:11px/1.5 var(--mono);color:var(--muted);max-width:27vw}
+.run-file{margin-top:4px;overflow-wrap:anywhere;font:11px/1.5 var(--mono);color:var(--muted);max-width:27vw}
 #runStats{display:none}
 #compare{margin-top:14px;gap:10px}
 #compare .row{gap:8px}
@@ -109,8 +112,8 @@ footer{padding:16px 0 26px;border-top:1px solid var(--rule)}
   .key{gap:11px;font-size:12px}
   th,td{padding:10px 6px;font-size:12px}
   #runs tr{height:46px}
-  #runs button{font-size:13px;max-width:34vw;padding-left:15px;position:relative}
-  #runs button:before{position:absolute;left:0;top:5px}
+  #runs button{font-size:13px;max-width:34vw;padding-left:15px}
+  #runs button:before{top:5px}
   #runStats:not(:empty){display:grid;grid-template-columns:1.2fr 1fr;gap:4px}
   #runStats span+span{display:block}
   .site{grid-template-columns:1fr 1.5fr 1fr;gap:6px}
@@ -153,7 +156,7 @@ footer{padding:16px 0 26px;border-top:1px solid var(--rule)}
 <div id="diffSites"></div>
 </div>
 </div>
-<p id="warn"></p>
+<p id="warn" role="status"></p>
 <div id="analysis">
 <div class="grid">
 <section>
@@ -187,7 +190,7 @@ footer{padding:16px 0 26px;border-top:1px solid var(--rule)}
 <p>Scheduling sites show where callbacks were scheduled. Occupancy counts elapsed time overlapping probe waits, including blocking. Overlap alone does not prove cause. Stripes mark gaps in coverage, including unobserved work. Whole run joins the probe waits in order, omitting time between them.</p>
 <p>Optional stack samples show the innermost Python line first, followed by its callers. Counts represent snapshots during probe waits. Short operations and code holding the GIL can be missed. Sampling cannot establish elapsed time or causality.</p>
 <p>To compare runs, select a row, set it as the reference and select another. Changes use the longest completed wait in each run, regardless of the timeline selection. Matching file basenames and line numbers can refer to different code across builds. Review the input and recording settings. Use wakeframe check for CI validation.</p>
-<p>Choose one or more Wakeframe version 1 JSON files together to compare runs. Reset restores the embedded capture. Data stays in this page.</p>
+<p>Choose one or more Wakeframe version 1 JSON files together to compare runs. An invalid file leaves the current selection in place. Partial captures show retained data only and cannot be compared. Reset restores the embedded capture. Data stays in this page.</p>
 </details>
 </main>
 <footer><span>Wakeframe &nbsp; / &nbsp; asyncio profiler</span><span>Local analysis · No uploads</span></footer>
@@ -204,26 +207,80 @@ const make = (tag, text, cls='') => {
   el.textContent = text;
   return el;
 };
+function ok(value) {
+  if (!value) throw Error('Invalid capture');
+}
+// JSON.parse checks syntax but discards duplicate keys and makes 1.0 and 1
+// indistinguishable. Inspect those tokens before trusting version and counts.
+function checkTokens(raw) {
+  const tokens= /("(?:[^"\\]|\\.)*")(\s*:)?|[{}[\]]|-?\d[\d.eE+-]*/g;
+  const stack=[], counts=['callbacks','dropped_callbacks','dropped_probes','dropped_samples'];
+  let match, key;
+  while((match=tokens.exec(raw))) {
+    const [token,quoted,colon]=match;
+    if(quoted) {
+      if(!colon) continue;
+      key=quoted.includes('\\') ? JSON.parse(quoted) : quoted.slice(1,-1);
+      const keys=stack.at(-1);
+      ok(!keys.has(key));
+      keys.add(key);
+    } else if(token==='{') stack.push(new Set());
+    else if(token==='[') stack.push(stack.length===1 && key==='runs' ? 'runs' : null);
+    else if(token==='}' || token===']') stack.pop();
+    else if(/[.eE]/.test(token)) {
+      ok(Number.isFinite(Number(token)));
+      if(stack.length===1) ok(key!=='version');
+      if(stack.length===3 && stack[1]==='runs') ok(!counts.includes(key));
+    }
+  }
+}
+// Match Python round(value, 6). Binary floats exactly halfway between two
+// millionths are odd multiples of 1/128. toFixed always rounds ties up.
+function roundedLag(value) {
+  const n=Math.max(0,value), fixed=n.toFixed(6);
+  return Number(n*128%4===1 ? fixed.replace(/\d$/,d=>d-1) : fixed);
+}
+function nextDeadlines(tick,previous) {
+  if(!previous) return [tick];
+  const lag=previous.lag_ms;
+  const ulp=2**(Math.floor(Math.log2(lag))-52);
+  const error=.001+ulp;
+  const advance=delay=>previous.deadline_ms+Math.max(1,Math.floor(delay/tick)+1)*tick;
+  return [advance(lag-error),advance(lag+error)];
+}
+function checkDeadline(r,previous,deadline) {
+  if(!previous && r.dropped_probes) return; // Only the evicted prefix is unknown.
+  if(previous) ok(previous.deadline_ms<deadline && previous.resumed_ms<=deadline);
+  ok(nextDeadlines(r.interval_ms,previous).some(t=>
+    Math.abs(deadline-t)<=Math.max(.001,1e-15*Math.max(deadline,t))));
+}
 function parse(raw) {
   const data = JSON.parse(raw);
-  const ok = value => { if (!value) throw Error('Invalid capture'); };
   const times = (obj, keys) => keys.split(' ').every(k => Number.isFinite(obj[k]) && obj[k]>=0 && obj[k]<=Number.MAX_SAFE_INTEGER);
   ok(data.version === 1 && Array.isArray(data.runs));
+  checkTokens(raw);
   for (const r of data.runs) {
     if('loop_impl' in r) ok(typeof r.loop_impl==='string' && r.loop_impl.trim());
-    ok(typeof r.name==='string' && times(r,'duration_ms interval_ms') && r.interval_ms>0 && Array.isArray(r.probes));
+    ok(typeof r.name==='string' && times(r,'duration_ms interval_ms') && r.interval_ms>=.1 && Array.isArray(r.probes));
     for (const k of ['callbacks','dropped_callbacks','dropped_probes']) ok(Number.isSafeInteger(r[k]) && r[k]>=0);
-    if (r.next_deadline_ms !== undefined) ok(times(r,'next_deadline_ms'));
-    if (r.sample_ms !== undefined) {
+    ok(r.dropped_callbacks<=r.callbacks);
+    if(!('probes_only' in r)) r.probes_only=r.callbacks===0;
+    ok(typeof r.probes_only==='boolean');
+    ok(r.probes_only ? r.callbacks===0 : r.callbacks>0 || !r.probes.length);
+    const sampled='sample_ms' in r;
+    if (sampled) {
       ok(times(r,'sample_ms') && r.sample_ms>=1 && typeof r.sampling_failed==='boolean');
       ok(Number.isSafeInteger(r.dropped_samples) && r.dropped_samples>=0);
-    }
-    let previous = -1;
+    } else ok(!('sampling_failed' in r) && !('dropped_samples' in r));
+    let previous;
     for (const p of r.probes) {
       ok(times(p,'deadline_ms fired_ms resumed_ms lag_ms timer_lag_ms resume_lag_ms unattributed_ms'));
-      ok(p.deadline_ms >= previous && p.resumed_ms >= p.fired_ms && Array.isArray(p.spans));
-      previous = p.deadline_ms;
-      if (r.sample_ms !== undefined) {
+      checkDeadline(r,previous,p.deadline_ms);
+      previous = p;
+      ok(p.fired_ms<=p.resumed_ms && p.resumed_ms<=r.duration_ms);
+      ok(Array.isArray(p.spans) && (!r.probes_only || !p.spans.length));
+      ok(('samples' in p)===sampled);
+      if (sampled) {
         ok(Array.isArray(p.samples));
         for (const hit of p.samples) {
           ok(times(hit,'at_ms') && hit.at_ms>=p.deadline_ms && hit.at_ms<=p.resumed_ms);
@@ -231,20 +288,21 @@ function parse(raw) {
           ok(hit.stack.every(line=>typeof line==='string'));
         }
       }
-      // Timestamps are rounded to six fractional milliseconds.
-      const near = (a,b) => Math.abs(a-b) <= 0.00001;
-      ok(near(p.lag_ms, Math.max(0,p.resumed_ms-p.deadline_ms)));
-      ok(near(p.timer_lag_ms, Math.max(0,p.fired_ms-p.deadline_ms)));
-      ok(near(p.resume_lag_ms, p.resumed_ms-p.fired_ms));
+      ok(p.lag_ms===roundedLag(p.resumed_ms-p.deadline_ms));
+      ok(p.timer_lag_ms===roundedLag(p.fired_ms-p.deadline_ms));
+      ok(p.resume_lag_ms===roundedLag(p.resumed_ms-p.fired_ms));
       let cursor = p.deadline_ms, occupied = 0;
       for (const s of p.spans) {
-        ok(times(s,'start_ms end_ms') && s.start_ms<=s.end_ms && s.start_ms>=p.deadline_ms && s.end_ms<=p.resumed_ms);
-        ok(s.start_ms >= cursor);
+        ok(times(s,'start_ms end_ms') && cursor<=s.start_ms && s.start_ms<s.end_ms && s.end_ms<=p.resumed_ms);
         cursor = s.end_ms;
         occupied += s.end_ms-s.start_ms;
         ok(typeof s.callback==='string' && typeof s.site==='string');
       }
-      ok(near(occupied+p.unattributed_ms,p.lag_ms));
+      ok(Math.abs(occupied+p.unattributed_ms-p.lag_ms)<=.000001);
+    }
+    if('next_deadline_ms' in r) {
+      ok(times(r,'next_deadline_ms'));
+      checkDeadline(r,previous,r.next_deadline_ms);
     }
   }
   return data.runs;
@@ -273,22 +331,46 @@ function changeText(value) {
   const rounded=Math.round(value*1e6)/1e6;
   return (rounded>0?'+':rounded<0?'−':'')+ms(Math.abs(rounded));
 }
-function legacyTail(r) {
-  if (r.next_deadline_ms !== undefined) return false;
-  const last=r.probes.at(-1), tick=r.interval_ms;
-  const steps=last ? Math.max(1,Math.floor((last.lag_ms-0.001)/tick)+1) : 1;
-  return r.duration_ms>(last?.deadline_ms??0)+steps*tick+0.000001;
+// recording.unfinished_lag subtracts the *saved decimals* before rounding.
+function unfinishedLag(duration,deadline) {
+  if(duration<=deadline) return 0;
+  const decimal=value=>{
+    const [digits,exp]=value.toExponential().split('e');
+    const whole=digits.replace('.','');
+    return {value:BigInt(whole),power:Number(exp)+1-whole.length};
+  };
+  const a=decimal(duration), b=decimal(deadline);
+  const power=Math.min(a.power,b.power);
+  const scaled=n=>n.value*10n**BigInt(n.power-power);
+  return roundedLag(Number((scaled(a)-scaled(b))+'e'+power));
+}
+function warning(run) {
+  const messages = [];
+  if (run.dropped_callbacks || run.dropped_probes) messages.push('Dropped records · '+count(run.dropped_callbacks)+' callbacks, '+count(run.dropped_probes)+' probes.');
+  if (run.sample_ms !== undefined) {
+    if (run.sampling_failed) messages.push('Stack sampling stopped after an error.');
+    if (run.dropped_samples) messages.push('Dropped '+count(run.dropped_samples)+' older stack samples.');
+  }
+  const deadline=run.next_deadline_ms??nextDeadlines(run.interval_ms,run.probes.at(-1))[0];
+  const late=unfinishedLag(run.duration_ms,deadline);
+  if (late && run.next_deadline_ms!==undefined) {
+    messages.push('An unfinished probe was at least '+ms(late)+' late at shutdown. Completed-probe statistics exclude that wait.');
+  }
+  if (late && run.next_deadline_ms===undefined) messages.push('This older recording may end during a delayed wait. Only completed waits are shown.');
+  if (!run.probes.length) messages.push('No completed probes. Try a longer capture or a shorter interval.');
+  return messages.length ? 'Partial capture. '+messages.join(' ') : '';
 }
 function comparison(i) {
   const stats=$('diffStats'), list=$('diffSites');
   stats.replaceChildren();
   list.replaceChildren();
-  $('pin').disabled=!runs[i].probes.length || i===reference;
+  $('pin').disabled=!!rows[i].warning || i===reference;
   $('pin').onclick=()=>{reference=i;comparison(i)};
   $('clearRef').hidden=reference===null;
   $('clearRef').onclick=()=>{reference=null;comparison(i)};
   if(reference===null) {
-    $('refLabel').textContent='Compare the longest completed wait across two runs.';
+    $('refLabel').textContent=rows[i].warning ? 'Choose a complete run as the reference.' :
+      'Compare the longest completed wait across two runs.';
     return;
   }
   $('refLabel').textContent=i===reference?'Reference set to '+label(i)+'. Select another row.':
@@ -301,6 +383,10 @@ function comparison(i) {
     list.append(make('p','Comparison needs complete probe histories and matching intervals, sampling and tracing modes.'));
     return;
   }
+  if(rows[reference].warning || rows[i].warning) {
+    list.append(make('p','Comparison unavailable because one or both runs are incomplete.'));
+    return;
+  }
   if(a.loop_impl && b.loop_impl && a.loop_impl!==b.loop_impl) {
     list.append(make('p','Different event loops: '+a.loop_impl+' and '+b.loop_impl+'. Compare runs on the same implementation.'));
     return;
@@ -310,12 +396,6 @@ function comparison(i) {
   const metric=(name,n)=>stats.append(make('span',name+' '+changeText(n),n>0?'up':n<0?'down':''));
   metric('Peak',diff.peak);
   if(rows[i].p99!==undefined && rows[reference].p99!==undefined) metric('P99',rows[i].p99-rows[reference].p99);
-  if([a,b].some(r=>r.duration_ms>r.next_deadline_ms)) list.append(make('p','An unfinished wait is excluded from this comparison.'));
-  if([a,b].some(legacyTail)) list.append(make('p','An older recording may end during a delayed wait. The pending deadline is unknown.'));
-  if(a.dropped_callbacks || b.dropped_callbacks) {
-    list.append(make('p','Callback history is incomplete. Site changes are unavailable.'));
-    return;
-  }
   if(!probesOnly(a)) metric('Unattributed at peak',diff.gap);
   const changes=diff.sites.filter(s=>Math.abs(s.change)>=0.0000005).slice(0,3);
   if(!changes.length) return;
@@ -333,7 +413,7 @@ function show(input,files=[]) {
   $('count').textContent = runs.length ? count(runs.length)+' run'+(runs.length===1?'':'s')+' · milliseconds' : 'No runs in this capture';
   $('table').hidden = !runs.length;
   $('analysis').hidden = true;
-  $('warn').textContent = '';
+  $('warn').textContent = runs.length ? '' : 'Partial capture. No runs to inspect.';
   rows = [];
   let max = 0;
   for (const [i,r] of runs.entries()) {
@@ -343,9 +423,16 @@ function show(input,files=[]) {
     const row = make('tr','');
     const btn = make('button',r.name || 'Run '+(i+1));
     const title = make('td','');
+    const message=warning(r);
+    if(message) title.append(make('small','Partial','partial'));
+    btn.title=btn.textContent;
     title.append(btn);
     const file=files[i];
-    if(file) title.append(make('small',file,'run-file'));
+    if(file) {
+      const source=make('small',file,'run-file');
+      source.title=file;
+      title.append(source);
+    }
     const p99=values.length>=100?values[values.length-Math.floor(values.length/100)-1]:undefined;
     const q = x => fmt(values[Math.ceil(x*values.length)-1]);
     const meter = make('div','','meter');
@@ -359,7 +446,7 @@ function show(input,files=[]) {
       make('td',fmt(p99),'narrow'),
       make('td',fmt(peak),'peak'),cell);
     row.onclick = () => selectRun(i);
-    rows.push({row,btn,fill,peak,p50,p99,file});
+    rows.push({row,btn,fill,peak,p50,p99,file,warning:message});
     $('runs').append(row);
   }
   for (const item of rows) item.fill.style.width = (item.peak || 0)/(max || 1)*100+'%';
@@ -378,19 +465,7 @@ function selectRun(i) {
   comparison(i);
   current = run.probes;
   whole = false;
-  const messages = [];
-  if (run.dropped_callbacks || run.dropped_probes) messages.push('Dropped records · '+count(run.dropped_callbacks)+' callbacks, '+count(run.dropped_probes)+' probes.');
-  if (run.sample_ms !== undefined) {
-    if (run.sampling_failed) messages.push('Stack sampling stopped after an error.');
-    if (run.dropped_samples) messages.push('Dropped '+count(run.dropped_samples)+' older stack samples.');
-  }
-  if (Number.isFinite(run.next_deadline_ms) && run.duration_ms > run.next_deadline_ms) {
-    const late = run.duration_ms - run.next_deadline_ms;
-    messages.push('An unfinished probe was at least '+ms(late)+' late at shutdown. Completed-probe statistics exclude that wait.');
-  }
-  if (legacyTail(run)) messages.push('This older recording may end during a delayed wait. Only completed waits are shown.');
-  if (!current.length) messages.push('No completed probes. Try a longer capture or a shorter interval.');
-  $('warn').textContent = messages.join(' ');
+  $('warn').textContent = rows[i].warning;
   $('analysis').hidden = !current.length;
   if (!current.length) return;
   topIndex = current.reduce((best,p,j)=>p.lag_ms>current[best].lag_ms?j:best,0);
@@ -622,21 +697,22 @@ $('file').onchange=async e=>{
   try {
     const input=[], names=[];
     for(const file of files) {
-      const parsed=parse(await file.text());
+      const bytes=await file.arrayBuffer();
+      const parsed=parse(new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes));
       for(const item of parsed) { input.push(item); names.push(file.name); }
     }
     if(token!==version) return;
     show(input,names);
     $('status').textContent='Imported '+count(files.length)+' file'+(files.length===1?'':'s')+' locally.';
   } catch {
-    if(token===version) $('status').textContent='Could not import. Choose valid Wakeframe version 1 JSON files.';
+    if(token===version) $('status').textContent='Could not import. The current view is unchanged. Choose valid Wakeframe version 1 JSON files.';
   }
 };
 function reset() {
   version++;
   $('status').textContent='';
   try {show(parse($('data').textContent))}
-  catch {show([]);$('status').textContent='No valid embedded capture. Import a Wakeframe JSON file.'}
+  catch {show([]);$('warn').textContent='';$('status').textContent='No valid embedded capture. Import a Wakeframe JSON file.'}
 }
 $('reset').onclick=reset;
 reset();

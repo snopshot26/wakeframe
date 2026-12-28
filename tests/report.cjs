@@ -57,13 +57,15 @@ assert.equal(statsForRun[1], 'Callbacks off');
 assert.match(get('coverage').textContent,/disabled/);
 get('plot').clientWidth=450;
 for(const body of ["{}", "null", "bad", '{"version":1,"runs":[{}]}',JSON.stringify({version:1,runs:[{...first,probes:[{...first.probes[0],lag_ms:-1}]}]})]) assert.throws(()=>api.parse(body));
-const probe = first.probes.find(item => item.spans.length);
+const probe = first.probes.reduce((a,b)=>a.lag_ms>b.lag_ms?a:b);
+assert(probe.spans.length);
 for (const bad of [{...probe, spans: [...probe.spans, ...probe.spans]}, {...probe, lag_ms: 10000}]) {
   assert.throws(() => api.parse(JSON.stringify({version:1,runs:[{...first,probes:[bad]}]})));
 }
 assert(get("stacks").hidden);
 const sample={at_ms:probe.deadline_ms,stack:["gzip.py:629","pack.py:12"]};
-const sampled=hit=>JSON.stringify({version:1,runs:[{...first,sample_ms:5,dropped_samples:0,sampling_failed:false,probes:[{...probe,samples:[hit]}]}]});
+const sampled=hit=>JSON.stringify({version:1,runs:[{...first,sample_ms:5,dropped_samples:0,sampling_failed:false,
+  probes:first.probes.map(p=>({...p,samples:p===probe?[hit]:[]}))}]});
 const hits=[];
 get("hits").append=el=>hits.push(el.textContent);
 api.show(api.parse(sampled(sample)));
@@ -79,6 +81,7 @@ api.show([first]);
 assert(!get("warn").textContent.includes("unfinished"));
 const pair=api.parse(get('data').textContent);
 const delta=api.comparePeaks(...pair);
+assert.deepEqual(pair.map(r=>[r.probes.length,Math.max(...r.probes.map(p=>p.lag_ms))]),[[62,328.060928],[78,37.856884]]);
 assert.equal(delta.peak.toFixed(2),'-290.20');
 assert.equal(delta.sites[0].site,'demo.py:14');
 assert(delta.sites[0].change < -300);
@@ -120,4 +123,61 @@ notes.length=0;
 api.selectRun(1);
 assert(notes.some(x=>x.includes('lacks event loop details')));
 assert.throws(()=>api.parse(JSON.stringify({version:1,runs:[{...first,loop_impl:5}]})));
-console.log("PASS");
+const fixture=JSON.parse(fs.readFileSync('tests/fixtures/import.json','utf8'));
+for(const test of fixture.cases) {
+  const probes=(test.probes??[{}]).map(p=>({...fixture.probe,...p}));
+  const run={...fixture.run,...test.run,probes};
+  const raw=test.raw??JSON.stringify({version:1,runs:[run]});
+  if(test.expect==='reject') {
+    assert.throws(()=>api.parse(raw),test.name);
+    continue;
+  }
+  const runs=api.parse(raw);
+  if('off' in test) assert.strictEqual(runs[0].probes_only,test.off,test.name);
+  api.show(runs);
+  assert.equal(/^Partial/.test(get('warn').textContent),test.expect==='partial',test.name);
+  if(test.expect==='partial' && probes.length && runs.length) {
+    assert(get('pin').disabled,test.name);
+    const complete={...runs[0],dropped_probes:0,dropped_callbacks:0,
+      duration_ms:runs[0].probes.at(-1).resumed_ms};
+    if('sample_ms' in complete) Object.assign(complete,{dropped_samples:0,sampling_failed:false});
+    api.show([complete,runs[0]]);
+    assert(!get('pin').disabled,test.name);
+    get('pin').onclick();
+    stats.length=0;
+    api.selectRun(1);
+    assert.deepEqual(stats,[],test.name);
+  }
+}
+
+async function imports() {
+  const load=(...files)=>get('file').onchange({target:{files}});
+  const file=(name,text)=>({name,arrayBuffer:async()=>Buffer.from(text)});
+  const good=file('legacy.json',get('data').textContent);
+  await load(good);
+  assert.match(get('status').textContent,/Imported/);
+  get('pin').onclick();
+  api.selectRun(1);
+  get('prev').onclick();
+  const state=()=>['probe','caption','refLabel','warn'].map(id=>get(id).textContent);
+  const saved=state();
+  assert.match(get('refLabel').textContent,/legacy.json/);
+  for(const bad of [
+    file('broken.json','{'),
+    file('conflict.json',JSON.stringify({version:1,runs:[{...first,probes_only:true}]})),
+    file('encoding.json',Buffer.from('{"version":1,"runs":[],"extra":"\xff"}','latin1')),
+    {name:'missing.json',arrayBuffer:async()=>{throw Error('read failed')}}
+  ]) {
+    await load(good,bad);
+    assert.match(get('status').textContent,/Could not import/);
+    assert.deepEqual(state(),saved);
+  }
+  await load();
+  assert.deepEqual(state(),saved);
+  const pending=load(file('slow.json','{"version":1,"runs":[]}'));
+  get('reset').onclick();
+  await pending;
+  assert.match(get('probe').textContent,/62/);
+  assert.equal(get('status').textContent,'');
+}
+imports().then(()=>console.log('PASS')).catch(error=>{console.error(error);process.exitCode=1});

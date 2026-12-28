@@ -19,6 +19,20 @@ The demo runs two bursts of 100 tasks with a synchronous three-millisecond sleep
 
 The CLI captures calls to `asyncio.run()` and `asyncio.Runner.run()` on the invoking thread. Sequential calls produce separate runs held in memory until exit. Runner shutdown is outside the recording. Use the context manager for manually driven loops, long services, or a narrower window.
 
+## Import saved recordings
+
+Open a local HTML report, choose **Import JSON** and select one or more
+Wakeframe version 1 files together. Files stay in the browser. If a file
+cannot be read or contains contradictory data, the viewer keeps the
+previous runs, reference and selected probe. **Reset** restores the
+embedded recording.
+
+A **Partial** row still shows the retained measurements. Select it to see
+what is missing. Dropped records, failed sampling, an overdue probe at
+shutdown or a run with no completed probes prevent a comparison in the
+viewer. Use `wakeframe check` for a timing budget. Loss of callbacks or
+stack samples alone leaves the recorded probe times usable for that check.
+
 ## Measure lag without tracing callbacks
 
 For a low-overhead first pass, use `Wakeframe(probes_only=True)` without
